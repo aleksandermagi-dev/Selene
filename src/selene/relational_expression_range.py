@@ -4,6 +4,7 @@ import re
 from typing import Any
 
 from .registry import truncate
+from .meaning_router import interpret_current_progress
 
 
 RELATIONAL_EXPRESSION_BOUNDARY = (
@@ -68,22 +69,6 @@ TENDER_CUES = (
     "hard day",
 )
 PLAY_CUES = ("haha", "lol", "lmao", "xd", "joke", "kidding", "funny")
-PROGRESS_CUES = (
-    "we did it",
-    "it passed",
-    "tests passed",
-    "that worked",
-    "got it working",
-    "finished",
-    "completed",
-    "milestone",
-    "fantastic",
-    "amazing",
-    "awesome",
-    "excellent work",
-    "nice work",
-    "good work",
-)
 
 GUARDS: dict[str, Any] = {
     "activation_change": "none",
@@ -162,7 +147,8 @@ def build_relational_expression_range(
     )
     tender = any(cue in lower for cue in TENDER_CUES)
     playful = any(cue in lower for cue in PLAY_CUES)
-    progress = any(cue in lower for cue in PROGRESS_CUES)
+    progress_meaning = interpret_current_progress(prompt)
+    progress = progress_meaning["success"] or progress_meaning["appreciation"]
     user_opened_dark_humor = tender and playful
     micro_moves = [
         item for item in micro.get("moves") or [] if isinstance(item, dict)

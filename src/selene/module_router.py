@@ -600,6 +600,20 @@ from .vessel_gap_scaffolds import create_all_gap_scaffold_records, create_gap_sc
 
 def _route_request_impl(conn: sqlite3.Connection, route_key: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
     payload = payload or {}
+    if route_key.startswith("classroom."):
+        from .classroom import (classroom_status, classroom_detail, start_classroom, update_classroom,
+            send_classroom_turn, prepare_classroom_review, approve_classroom, continue_classroom_study, reopen_classroom,
+            start_classroom_from_study, return_classroom_answer_to_study, preview_classroom_chat_source, start_classroom_from_chat)
+        handlers = {"classroom.chat.preview": preview_classroom_chat_source, "classroom.chat.open": start_classroom_from_chat, "classroom.status": classroom_status, "classroom.session.list": classroom_status,
+            "classroom.session.get": classroom_detail, "classroom.session.start": start_classroom,
+            "classroom.session.update": update_classroom, "classroom.session.send": send_classroom_turn,
+            "classroom.lesson.prepare": prepare_classroom_review, "classroom.lesson.approve": approve_classroom,
+            "classroom.lesson.reopen": reopen_classroom,
+            "classroom.study.open": start_classroom_from_study, "classroom.study.answer": return_classroom_answer_to_study,
+            "classroom.study.start": continue_classroom_study}
+        if route_key not in handlers:
+            raise ValueError("Unknown classroom route")
+        return {"route": route_key, "result": handlers[route_key](conn, payload)}
     if route_key == "security.safety_gaps.status":
         return {"route": route_key, "result": safety_gap_status()}
     if route_key == "organ_maturity.ledger.status":

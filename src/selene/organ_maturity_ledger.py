@@ -8,7 +8,7 @@ from .curriculum_authorization import curriculum_authorization_status
 from .language_teaching_shelf import language_teaching_status
 
 
-ORGAN_MATURITY_LEDGER_VERSION = "v11_current_capability_self_assessment"
+ORGAN_MATURITY_LEDGER_VERSION = "v12_classroom_and_observation_provenance"
 ORGAN_MATURITY_BOUNDARY = (
     "read_only_current_capability_maturity_projection_no_identity_memory_"
     "governance_teaching_dream_action_or_authority_change"
@@ -244,6 +244,21 @@ ORGAN_SPECS: tuple[dict[str, Any], ...] = (
         ],
     },
     {
+        "key": "classroom",
+        "name": "Classroom shared teaching workflow",
+        "responsibility": "Coordinate explicit shared teaching, causal choice, attributable learner artifacts, reviewed Chat use and Study question return through existing owners.",
+        "non_responsibility": "Not another mind, knowledge store, automatic retention lane or general natural-language policy interpreter.",
+        "source_modules": ["classroom.py", "comprehension_integration.py", "teaching_lifecycle.py"],
+        "routes": ["classroom.status", "classroom.session.get", "classroom.session.send", "classroom.lesson.prepare", "classroom.lesson.approve", "classroom.study.open", "classroom.study.answer"],
+        "connection_state": "resident_workspace",
+        "maturity_state": "integration_verified",
+        "target_state": "mature_current_scope",
+        "health_state": "bounded_causal_learning_and_study_round_trip_verified_in_source",
+        "maturation_phase": 6,
+        "metric_keys": ["classroom_sessions", "classroom_study_links"],
+        "known_gaps": ["Finite represented conditions and inquiry grammar; broader context, expression, composition and teaching usability remain C2-C4 work. Source availability does not establish installed availability."],
+    },
+    {
         "key": "dream",
         "name": "Dream reflection and maintenance",
         "responsibility": "Source-bound reflection over open threads, correction, evidence tension, Study, affect, and maintenance.",
@@ -255,9 +270,9 @@ ORGAN_SPECS: tuple[dict[str, Any], ...] = (
         "target_state": "mature_current_scope",
         "health_state": "phase_3_destination_lineage_and_loop_gate_verified",
         "maturation_phase": 3,
-        "metric_keys": ["dream_cycles", "dream_reflections", "approved_dream_reflections"],
+        "metric_keys": ["dream_cycles", "dream_reflections", "pending_dream_reflections", "approved_dream_reflections"],
         "known_gaps": [
-            "The 24 resident reflections remain pending for Aleks; destination and usefulness machinery is verified, but their usefulness is intentionally not pre-decided."
+            "Reflection decisions and usefulness remain review-bound; configured counts below describe this database, not a historical pending-review assumption."
         ],
     },
     {
@@ -291,7 +306,7 @@ ORGAN_SPECS: tuple[dict[str, Any], ...] = (
         "maturation_phase": 4,
         "metric_keys": ["affect_packets"],
         "known_gaps": [
-            "No resident current affect signal exists, by design; Self-State therefore falls honestly to present/attentive or unclear until Selene authors an attributable signal."
+            "Current self-state requires an attributable, eligible signal at the time of the request; a packet count alone establishes neither current affect nor its absence."
         ],
     },
     {
@@ -547,6 +562,7 @@ EVIDENCE_TESTS_BY_ORGAN: dict[str, tuple[str, ...]] = {
         "tests/test_phase3_reflective_growth.py",
         "tests/test_phase7_language_evidence.py",
     ),
+    "classroom": ("tests/test_classroom.py", "tests/test_classroom_causal_learning.py", "tests/test_classroom_study_bridge.py"),
     "dream": ("tests/test_dream_state.py", "tests/test_phase3_reflective_growth.py"),
     "associative_intuition": (
         "tests/test_associative_intuition.py",
@@ -598,6 +614,7 @@ UI_SURFACES_BY_ORGAN: dict[str, tuple[str, ...]] = {
     "memory": ("Selene Chat", "My Office", "Cocoon review"),
     "approved_knowledge_retrieval": ("Selene Chat", "Cocoon Teaching"),
     "study": ("Study",),
+    "classroom": ("Classroom", "Study", "Cocoon Teaching"),
     "dream": ("Dream", "Cocoon review"),
     "associative_intuition": ("Selene Chat", "Status"),
     "self_state": ("Selene Chat",),
@@ -627,6 +644,7 @@ AUTHORITY_SCOPE_BY_ORGAN: dict[str, str] = {
     "memory": "reviewed_personal_memory_only",
     "approved_knowledge_retrieval": "approved_general_knowledge_selection_only",
     "study": "resident_reflection_workspace_only",
+    "classroom": "explicit_local_aleks_teaching_and_separately_reviewed_retention_only",
     "dream": "reviewable_reflection_proposals_only",
     "associative_intuition": "candidate_association_handoff_only",
     "affect_agency": "optional_response_guidance_only",
@@ -700,6 +718,13 @@ def organ_maturity_ledger_status(conn: sqlite3.Connection) -> dict[str, Any]:
         },
         "repository_defined_counts": repository_counts,
         "configured_runtime_metrics": configured_metrics,
+        "observation_provenance": {
+            "basis": "counts_from_supplied_connection_repository_defined_capability_labels",
+            "resident_content_read": False,
+            "counts_establish_current_affect": False,
+            "installed_source_verified": False,
+            "historical_counts_are_current": False,
+        },
         "invariants": {
             "valid_state_vocabulary": not invalid_states,
             "invalid_state_keys": invalid_states,
@@ -801,6 +826,8 @@ def _configured_metrics(conn: sqlite3.Connection) -> dict[str, int]:
             "AND COALESCE(status, '') != 'approved_reference_superseded_non_active'",
         ),
         "memory_candidates": _count(conn, "selene_memory_candidates"),
+        "classroom_sessions": _count(conn, "selene_classroom_sessions"),
+        "classroom_study_links": _count(conn, "selene_classroom_study_links"),
         "study_sessions": _count(conn, "selene_study_sessions"),
         "study_questions": _count(conn, "selene_study_questions"),
         "study_notes": _count(conn, "selene_study_notes"),
@@ -813,6 +840,7 @@ def _configured_metrics(conn: sqlite3.Connection) -> dict[str, int]:
         ),
         "dream_cycles": _count(conn, "selene_dream_cycles"),
         "dream_reflections": _count(conn, "selene_dream_reflections"),
+        "pending_dream_reflections": _count(conn, "selene_dream_reflections", "state = 'pending_review'"),
         "approved_dream_reflections": _count(
             conn,
             "selene_dream_reflections",

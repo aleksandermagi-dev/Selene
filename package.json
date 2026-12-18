@@ -13,6 +13,7 @@
     "seed": "python -m selene seed",
     "validate": "python -m selene validate",
     "demo:public": "python scripts/run_public_safe_showcase.py",
+    "demo:knowledge": "python scripts/run_knowledge_reliability_demo.py --serve",
     "package:env": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup_selene_package_env.ps1",
     "package:env:semantic": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/setup_selene_package_env.ps1 -Semantic",
     "package:sidecar": "npm run package:sidecar:core",
@@ -38,6 +39,6 @@
     "@types/react-dom": "^19.1.5",
     "@vitejs/plugin-react": "^5.0.0",
     "typescript": "^5.8.3",
-    "vite": "^6.4.3"
+    "vite": "^6.4.5"
   }
 }

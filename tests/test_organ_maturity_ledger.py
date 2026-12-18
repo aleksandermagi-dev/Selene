@@ -46,6 +46,8 @@ def test_maturity_ledger_source_route_and_test_anchors_exist(tmp_path):
     router_source = (root / "src" / "selene" / "module_router.py").read_text(encoding="utf-8")
     implemented_routes = set(re.findall(r'route_key == "([^"]+)"', router_source))
 
+    implemented_routes.update(re.findall(r'"(classroom\.[^\"]+)":', router_source))
+
     for spec in ORGAN_SPECS:
         assert all((root / "src" / "selene" / source).is_file() for source in spec["source_modules"])
         assert all(route in implemented_routes for route in spec["routes"])
@@ -168,5 +170,23 @@ def test_maturity_ledger_router_is_read_only_and_identity_preserving(tmp_path):
     assert routed["result"]["governance_change"] is False
     assert routed["result"]["authority_change"] is False
     assert routed["result"]["autonomous_action_allowed"] is False
+    assert conn.total_changes == before
+    conn.close()
+
+
+def test_classroom_status_anchors_and_observation_limits_are_current(tmp_path):
+    conn = _conn(tmp_path)
+    conn.execute("PRAGMA query_only=ON")
+    before = conn.total_changes
+    result = organ_maturity_ledger_status(conn)
+    classroom = _item(result, "classroom")
+    assert classroom["connection_state"] == "resident_workspace"
+    assert "tests/test_classroom_study_bridge.py" in classroom["evidence_tests"]
+    assert classroom["configured_metrics"]["classroom_sessions"] == 0
+    assert result["configured_runtime_metrics"]["pending_dream_reflections"] == 0
+    assert "24 resident" not in str(result)
+    assert "No resident current affect" not in str(result)
+    assert result["observation_provenance"]["counts_establish_current_affect"] is False
+    assert result["observation_provenance"]["installed_source_verified"] is False
     assert conn.total_changes == before
     conn.close()

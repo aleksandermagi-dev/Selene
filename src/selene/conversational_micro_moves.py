@@ -5,6 +5,7 @@ from hashlib import sha256
 from typing import Any
 
 from .registry import truncate
+from .meaning_router import interpret_current_progress
 
 
 MICRO_MOVE_BOUNDARY = (
@@ -55,30 +56,6 @@ _TENDER_CUES = (
 )
 
 _PLAY_CUES = ("haha", "lol", "lmao", "xd", "joke", "kidding", "funny", "xD")
-_SUCCESS_CUES = (
-    "it passed",
-    "tests passed",
-    "we did it",
-    "finished",
-    "completed",
-    "got it working",
-    "fixed it",
-    "that worked",
-    "milestone",
-)
-_EFFORT_CUES = (
-    "i'm trying",
-    "i am trying",
-    "working on",
-    "made progress",
-    "kept going",
-    "figured out",
-    "i'm learning",
-    "i am learning",
-    "we're learning",
-    "we are learning",
-    "practicing",
-)
 _CONFUSION_CUES = (
     "i'm confused",
     "i am confused",
@@ -253,7 +230,8 @@ def build_conversational_micro_move_plan(
             )
         )
 
-    if any(cue in lower for cue in _SUCCESS_CUES):
+    progress = interpret_current_progress(prompt)
+    if progress["success"]:
         moves.append(
             _move(
                 "celebrate_visible_milestone",
@@ -262,7 +240,7 @@ def build_conversational_micro_move_plan(
                 source="current_turn",
             )
         )
-    elif any(cue in lower for cue in _EFFORT_CUES):
+    elif progress["effort"]:
         moves.append(
             _move(
                 "encourage_visible_effort",

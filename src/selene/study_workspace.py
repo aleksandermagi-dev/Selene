@@ -1316,10 +1316,9 @@ def start_study_session(conn: sqlite3.Connection, payload: dict[str, Any] | None
             compass_goal_id,
         ),
     )
-    if cursor.lastrowid:
-        session_id = int(cursor.lastrowid)
-    else:
-        session_id = int(conn.execute("SELECT id FROM selene_study_sessions WHERE session_key = ?", (key,)).fetchone()[0])
+    # An upsert that updates an existing session leaves SQLite's lastrowid
+    # pointing at an unrelated earlier insert. Resolve the stable session key.
+    session_id = int(conn.execute("SELECT id FROM selene_study_sessions WHERE session_key = ?", (key,)).fetchone()[0])
     _record_evidence(
         conn,
         session_id,
@@ -1446,7 +1445,7 @@ def ask_study_question(conn: sqlite3.Connection, payload: dict[str, Any] | None 
     return get_study_session(conn, {"session_id": session_id})
 
 
-def answer_study_question(conn: sqlite3.Connection, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+def answer_study_question(conn: sqlite3.Connection, payload: dict[str, Any] | None = None, *, classroom_source: dict[str, int] | None = None) -> dict[str, Any]:
     payload = payload or {}
     question_id = _positive_id(payload.get("question_id"), "question_id")
     answer = truncate(str(payload.get("answer") or ""), 6000).strip()
@@ -1464,6 +1463,20 @@ def answer_study_question(conn: sqlite3.Connection, payload: dict[str, Any] | No
         f"selene_study_question:{question_id}",
         "speaker:Aleks",
     ]
+    if classroom_source:
+        source = conn.execute("""SELECT m.content,m.payload_json,m.role FROM selene_classroom_study_links l
+            JOIN selene_classroom_sessions c ON c.id=l.classroom_id
+            JOIN selene_chat_messages m ON m.session_id=c.chat_session_id
+            WHERE l.classroom_id=? AND l.question_id=? AND m.id=?""",
+            (classroom_source.get("classroom_id"), question_id, classroom_source.get("message_id"))).fetchone()
+        if not source or source["role"] != "user" or truncate(source["content"], 6000) != answer:
+            raise ValueError("The returned Study answer must match its original classroom message")
+        from .speaker_envelope import speaker_attribution
+        attribution = speaker_attribution(json.loads(source["payload_json"]).get("speaker_envelope") or {})
+        if (attribution["speaker_key"] != "aleks" or attribution["diagnostic"] or attribution["channel"] != "desktop"
+                or attribution["authentication_strength"] not in {"local_desktop_session", "os_authenticated_named_identity", "cryptographically_verified_authorship"}):
+            raise ValueError("A returned Study answer requires attributable Aleks teaching context")
+        source_refs += [f"selene_classroom:{classroom_source['classroom_id']}", f"selene_chat_message:{classroom_source['message_id']}"]
     question_text = str(question["question_text"] or "Selene's partly formed study question")
     candidate = propose_comprehension_concept(
         conn,
@@ -1481,6 +1494,7 @@ def answer_study_question(conn: sqlite3.Connection, payload: dict[str, Any] | No
                 "study_question_id": question_id,
                 "answered_by": "Aleks",
                 "durable_use_requires_existing_teaching_lifecycle": True,
+                **({"classroom_source": classroom_source} if classroom_source else {}),
             },
         },
     )

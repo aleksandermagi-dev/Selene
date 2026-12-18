@@ -3,6 +3,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .proposition_normalization import extract_correction_focus
+
 
 SEMANTIC_ARBITRATION_BOUNDARY = (
     "current_turn_sense_arbitration_only_no_memory_identity_governance_"
@@ -197,8 +199,9 @@ def build_canonical_meaning_frame(
 
     return {
         "status": "canonical_turn_meaning_framed",
-        "version": "v2_pragmatic_literal_and_system_status_arbitration",
+        "version": "v3_attributed_correction_and_pragmatic_arbitration",
         "selected_reading": selected_reading,
+        "correction_focus": extract_correction_focus(text),
         "primary_dialogue_function": primary_social or primary_intent or "direct_conversation",
         "selected_domain": selected_domain or "ordinary_conversation",
         "pragmatic_constructions": constructions,

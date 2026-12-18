@@ -17,8 +17,8 @@ class _Response:
     def __exit__(self, *_args):
         return False
 
-    def read(self) -> bytes:
-        return json.dumps(self.payload).encode()
+    def read(self, size=-1) -> bytes:
+        return json.dumps(self.payload).encode()[:size if size >= 0 else None]
 
 
 def test_adapter_is_disabled_without_explicit_enable(monkeypatch) -> None:
@@ -38,9 +38,8 @@ def test_query_uses_bounded_observe_envelope(monkeypatch) -> None:
         captured["timeout"] = timeout
         return _Response({"protocolVersion": "gloa-tendril/1", "taskId": "task", "status": "ok", "authorityStatus": "non_mutating_observation"})
 
-    monkeypatch.setattr("selene.library_tendril.urlrequest.urlopen", fake_open)
     client = LibraryTendrilClient(
-        LibraryTendrilConfig(True, "http://127.0.0.1:47832", "selene-token")
+        LibraryTendrilConfig(True, "http://127.0.0.1:47832", "selene-token"), opener=fake_open
     )
     result = client.query("memory boundary")
     envelope = json.loads(captured["request"].data)

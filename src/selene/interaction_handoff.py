@@ -47,6 +47,57 @@ _DEFER_MARKERS = (
 )
 
 
+def resolve_focused_task_reply(text: str, task: dict[str, Any]) -> dict[str, Any]:
+    """Bind one bounded context answer to its source question, without teaching."""
+    from .intelligence_os import CAUSAL_CHOICE_FIELDS
+    normalized = _normalize(text)
+    state = str(task.get("state") or "open")
+    if state in {"resolved", "dismissed", "expired"}:
+        return {**task, "action": "none"}
+    remaining = int(task.get("remaining_turns", 8)) - 1
+    if remaining < 0:
+        return {**task, "state": "expired", "action": "none"}
+    base = {**task, "remaining_turns": remaining, "action": "none"}
+    if normalized in {"no", "no thanks", "drop it", "drop that", "forget it", "leave it", "never mind", "nevermind"}:
+        return {**base, "state": "dismissed", "action": "dismiss"}
+    if normalized in {"later", "not now", "maybe later", "i don't know", "i dont know", "not sure", "i'm not sure", "im not sure"}:
+        return {**base, "state": "deferred", "action": "defer"}
+    field = task.get("missing_field")
+    if field not in CAUSAL_CHOICE_FIELDS:
+        return {**base, "state": "expired"}
+    # A named return after interruption must identify the original task; a
+    # free-floating answer cannot capture a different, more recent question.
+    answer_text = str(text or "")
+    returned = re.fullmatch(r"(?:back|return|returning) to (.+?)[,:]\s*(.+)", " ".join(answer_text.split()).strip(), re.IGNORECASE)
+    if returned:
+        target, answer = returned.groups()
+        terms = set(re.findall(r"[a-z]{4,}", str(task.get("scenario") or "").lower())) - {"let's", "explore", "please", "evaluate", "when", "after", "that", "this"}
+        if not any(re.search(r"\b" + re.escape(term) + r"\b", target, re.IGNORECASE) for term in terms):
+            return {**base, "state": "suspended"}
+        normalized = _normalize(answer)
+        answer_text = answer
+    elif state in {"suspended", "deferred"}:
+        return {**base, "state": state}
+    values = "|".join(sorted(CAUSAL_CHOICE_FIELDS[field], key=len, reverse=True))
+    subjects = {"purpose": r"(?:the purpose|it)", "stage": r"(?:the stage|this example|it)",
+        "evidence": r"(?:the evidence|it)", "correction_scope": r"(?:the correction|it)"}
+    match = re.fullmatch(rf"(?:(?:{subjects[field]}) (?:is|concerns) )?(?P<value>{values})(?: for (?:this|that) example)?", normalized)
+    interpretation = {}
+    if field == "evidence":
+        from .meaning_router import interpret_evidence_context
+        interpretation = interpret_evidence_context(answer_text)
+        value = interpretation["value"] if interpretation["complete_answer"] else ""
+    else:
+        value = match["value"] if match and "?" not in answer_text else ""
+    if value not in CAUSAL_CHOICE_FIELDS[field]:
+        return {**base, "state": "suspended"}
+    known = dict(task.get("known_context") or {})
+    known[field] = value
+    return {**base, "state": "resolved", "action": "resume", "clarified_context": known,
+        "answer_source": "current_user_reply_to_recorded_question",
+        "answer_interpretation": interpretation, **GUARDS}
+
+
 def build_assistant_question_handoff(
     candidate_text: str,
     *,

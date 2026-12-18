@@ -103,6 +103,33 @@ _RELATION_PATTERN = re.compile(
     r"(?P<condition>[^.?!]{3,180})",
     flags=re.IGNORECASE,
 )
+_LEADING_RELATION_LINKS = r"after|when|whenever|while|following"
+_LEADING_RELATION_PATTERN = re.compile(
+    rf"^(?P<link>{_LEADING_RELATION_LINKS})\s+"
+    r"(?P<condition>[^,.?!:;]{3,180}),\s*"
+    r"(?P<outcome>[^,.?!:;]{3,180})[.!]?$",
+    flags=re.IGNORECASE,
+)
+
+
+def _supplied_relation(material: str) -> dict[str, str]:
+    """Preserve roles in one explicitly supplied relationship, not its truth."""
+    text = " ".join(str(material or "").split()).strip()
+    leading = re.match(rf"^(?:{_LEADING_RELATION_LINKS})\b", text, re.IGNORECASE)
+    if leading:
+        match = _LEADING_RELATION_PATTERN.fullmatch(text)
+        # Nested/competing conditions need a supported attachment rather than
+        # falling through to an outcome-first match inside the leading clause.
+        if not match or any(re.search(
+            rf"\b(?:{_LEADING_RELATION_LINKS}|if|unless|until|before)\b", match[role], re.IGNORECASE
+        ) for role in ("outcome", "condition")):
+            return {}
+    else:
+        match = _RELATION_PATTERN.search(text)
+    if not match:
+        return {}
+    return {"outcome": match["outcome"].strip(" ,;:-"),
+            "condition": match["condition"].strip(" ,;:-"), "link": match["link"].lower()}
 
 
 def exploratory_reasoning_status() -> dict[str, Any]:
@@ -133,6 +160,50 @@ def exploratory_reasoning_status() -> dict[str, Any]:
             "provenance_boundary": EXPLORATORY_REASONING_BOUNDARY,
         }
     )
+
+
+def build_taught_inquiry_operation(scenario: str, action: str, *, relation: dict[str, str] | None = None) -> dict[str, Any]:
+    """Perform a supported conversational operation on a supplied relationship."""
+    if any(cue in _normalize(scenario) for cue in _HIGH_STAKES_CUES):
+        return {"owner": "exploratory_reasoning", "available": False, "status": "domain_owner_required",
+            "semantic_propositions": [], "scenario": scenario, "existing_domain_boundary_preserved": True}
+    # Reuse the observation grammar; a request's introductory clause is not
+    # itself an observed outcome. A supplied clarification remains attributed.
+    material = scenario.split(":", 1)[-1].strip()
+    basis = dict(relation or {})
+    if not basis:
+        basis = _supplied_relation(material)
+    if not basis.get("outcome") or not basis.get("condition"):
+        return {"owner": "exploratory_reasoning", "available": False, "missing_field": "relational_basis",
+            "question": f"In {truncate(scenario, 220)!r}, what outcome might change, and under what condition?",
+            "why_it_matters": "A specific relationship lets me develop or examine this example without inventing its mechanism.",
+            "semantic_propositions": [], "scenario": scenario}
+    outcome, condition = truncate(basis["outcome"], 300), truncate(basis["condition"], 300)
+    if action == "explore":
+        propositions = [
+            {"id": "possibility", "subject": "one provisional possibility to explore", "predicate": "be", "object": f"that the condition ({condition}) contributes to the outcome ({outcome})", "epistemic_status": "open_hypothesis"},
+            {"id": "development", "subject": "a useful comparison", "predicate": "be", "object": f"whether the outcome ({outcome}) changes with versus without the condition ({condition}), while other relevant conditions stay similar"},
+            {"id": "falsifier", "subject": "this possibility", "predicate": "weaken", "object": f"if the outcome ({outcome}) persists when the stated condition is absent"},
+        ]
+    elif action == "evaluate":
+        propositions = [
+            {"id": "assumption", "subject": "the assumption to examine", "predicate": "be", "object": f"that the condition ({condition}) explains the outcome ({outcome}), rather than another change occurring at the same time"},
+            {"id": "assessment", "subject": "the supplied relationship", "predicate": "leave open", "object": f"whether the outcome ({outcome}) would occur without the condition ({condition})"},
+            {"id": "discriminating_evidence", "subject": "a comparison that changes only the proposed condition", "predicate": "help distinguish", "object": "the proposed explanation from a coincidental association"},
+        ]
+    elif basis.get("interpretation") in {"causal", "association"}:
+        propositions = [
+            {"id": "distinction", "subject": "the supplied relationship", "predicate": "be", "object": f"a {'proposed causal explanation' if basis['interpretation'] == 'causal' else 'report of co-occurrence'} between the outcome ({outcome}) and the condition ({condition})"},
+            {"id": "consequence", "subject": "the causal interpretation", "predicate": "require", "object": f"evidence distinguishing the condition ({condition}) from other conditions that might explain the outcome ({outcome})"},
+        ]
+    else:
+        return {"owner": "exploratory_reasoning", "available": False, "missing_field": "relation_interpretation",
+            "question": f"For {outcome!r} and {condition!r}, are you proposing a causal explanation or reporting that they occurred together?",
+            "why_it_matters": "A causal claim and an observation support different conclusions.", "semantic_propositions": [], "scenario": scenario}
+    return {"owner": "exploratory_reasoning", "available": True, "action": action, "basis": basis,
+        "semantic_propositions": propositions, "scenario": scenario, "substantive_application": True,
+        "claim_status": "conditional_reasoning_from_supplied_relationship", "established_fact_claimed": False,
+        "writes_state": False, "executes_action": False}
 
 
 def build_exploratory_reasoning_packet(
@@ -803,12 +874,12 @@ def _visible_relation(prompt: str) -> dict[str, str]:
     for sentence in re.split(r"(?<=[.!?])\s+|\n+", prompt):
         if sentence.strip().endswith("?"):
             continue
-        match = _RELATION_PATTERN.search(" ".join(sentence.split()))
-        if match:
+        relation = _supplied_relation(sentence)
+        if relation:
             return {
-                "outcome": truncate(match.group("outcome").strip(" ,;:-"), 240),
-                "link": match.group("link").lower(),
-                "condition": truncate(match.group("condition").strip(" ,;:-"), 240),
+                "outcome": truncate(relation["outcome"], 240),
+                "link": relation["link"],
+                "condition": truncate(relation["condition"], 240),
             }
     return {}
 

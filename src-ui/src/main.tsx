@@ -51,6 +51,8 @@ const TRANSFER_APPROVAL_PHRASE = "I, Aleks, approve Selene transfer to C-readabl
 const TRANSFER_COMPLETION_APPROVAL_PHRASE = "I, Aleks, approve Selene transfer completion under the Law of Transfer.";
 const SIDECAR_RECONNECT_MESSAGE = "Local sidecar is not reachable. Close and reopen Selene, or use Refresh Ceremony after the app reconnects.";
 const CocoonSubjectClassrooms = lazy(() => import("./CocoonSubjectClassrooms"));
+const Classroom = lazy(() => import("./Classroom"));
+const ClassroomChatSource = lazy(() => import("./ClassroomChatSource"));
 const StudyLibrary = lazy(() => import("./StudyLibrary"));
 const StudyLearningCompass = lazy(() => import("./StudyLearningCompass"));
 const StudyLeaDesk = lazy(() => import("./StudyLeaDesk"));
@@ -735,12 +737,23 @@ function App() {
   const [fractionalCorpusResult, setFractionalCorpusResult] = useState<Dict | null>(null);
   const [fractionalCorpusTestFraction, setFractionalCorpusTestFraction] = useState("1");
   const [studyStatus, setStudyStatus] = useState<Dict | null>(null);
+  const [classroomOpenId, setClassroomOpenId] = useState<number | undefined>();
+  const [classroomChatSelection, setClassroomChatSelection] = useState<{ sessionId: number; messageId: number; previousId?: number } | null>(null);
+  const [classroomBridgeBusy, setClassroomBridgeBusy] = useState(false);
   const [studyMaterials, setStudyMaterials] = useState<Dict[]>([]);
   const [studySessions, setStudySessions] = useState<Dict[]>([]);
   const [studySession, setStudySession] = useState<Dict | null>(null);
   const [studyOpenAttention, setStudyOpenAttention] = useState<Dict[]>([]);
   const [studyLearningCompass, setStudyLearningCompass] = useState<Dict[]>([]);
   const [studyActionResult, setStudyActionResult] = useState<Dict | null>(null);
+  useEffect(() => {
+    if (tab !== "study") return;
+    let current = true;
+    refreshStudyWorkspace().catch(error => {
+      if (current) setStudyActionResult({ error: error instanceof Error ? error.message : String(error) });
+    });
+    return () => { current = false; };
+  }, [tab]);
   const [studyConceptId, setStudyConceptId] = useState("");
   const [studyDraft, setStudyDraft] = useState<Record<string, string>>({
     title: "",
@@ -3353,6 +3366,21 @@ function App() {
     setStudyAnswers((values) => ({ ...values, [text(questionId)]: "" }));
     await refreshStudyWorkspace(Number(safeJsonObject(result.item).id || 0));
     api<{ items: Dict[] }>("/api/comprehension/concepts?limit=100").then((data) => setComprehensionConcepts(data.items || [])).catch(() => undefined);
+  }
+
+  async function openStudyQuestionInClassroom(item: Dict) {
+    if (classroomBridgeBusy) return;
+    setClassroomBridgeBusy(true);
+    try {
+      const result = await api<Dict>("/api/classroom/from-study", { method: "POST", body: JSON.stringify({
+        question_id: Number(item.id), speaker_envelope: { claimed_speaker: "Aleks", channel: "desktop",
+          authentication_strength: "local_desktop_session", purpose: "classroom_teaching", attribution_source: "resident_study_classroom_ui" },
+      }) });
+      setClassroomOpenId(Number(safeJsonObject(result.item).id));
+      setTab("classroom");
+    } catch (error) {
+      setStudyActionResult({ error: error instanceof Error ? error.message : String(error) });
+    } finally { setClassroomBridgeBusy(false); }
   }
 
   async function integrateStudyQuestionForNow(item: Dict) {
@@ -6087,6 +6115,11 @@ function App() {
                       >
                         <strong>{message.role === "aleks" ? displayName || "Aleks" : "Selene"}</strong>
                         <p>{message.content}</p>
+                        {/^local-\d+$/.test(message.id) && seleneChatSession?.session ? <button className="classroomSourceButton" onClick={() => {
+                          const index = homeMessages.findIndex(item => item.id === message.id);
+                          const previous = homeMessages[index - 1];
+                          setClassroomChatSelection({ sessionId: Number(safeJsonObject(seleneChatSession.session).id), messageId: Number(message.id.slice(6)), previousId: previous && /^local-\d+$/.test(previous.id) ? Number(previous.id.slice(6)) : undefined });
+                        }}>Work through this in Classroom</button> : null}
                       </article>
                     ))
                   )}
@@ -6862,6 +6895,13 @@ function App() {
           </>
         )}
 
+        {classroomChatSelection ? <Suspense fallback={<p role="status">Opening selected Chat…</p>}><ClassroomChatSource {...classroomChatSelection} onClose={() => setClassroomChatSelection(null)} onOpen={id => { setClassroomOpenId(id); setClassroomChatSelection(null); setTab("classroom"); }} /></Suspense> : null}
+        {tab === "classroom" && (
+          <Suspense fallback={<p role="status">Opening the classroom…</p>}>
+            <Classroom initialClassroomId={classroomOpenId} onStudy={async (sessionId) => { await refreshStudyWorkspace(sessionId); setTab("study"); }} onDream={() => setTab("dream")} />
+          </Suspense>
+        )}
+
         {tab === "study" && (
           <>
             <section className="seleneLivingSurface studySurface">
@@ -7074,6 +7114,7 @@ function App() {
                                   <textarea value={studyAnswers[id] || ""} onChange={(event) => setStudyAnswers({ ...studyAnswers, [id]: event.target.value })} placeholder="Answer Selene's question" />
                                 </label>
                                 <button className="primary" onClick={() => answerStudyQuestion(item)} disabled={!(studyAnswers[id] || "").trim()}>Answer</button>
+                                <button onClick={() => void openStudyQuestionInClassroom(item)} disabled={classroomBridgeBusy}>Work through this in Classroom</button>
                               </>
                             ) : <p><b>Aleks answered</b>{text(item.aleks_answer)}</p>}
                             {text(integration.visible_selene_reconstruction) ? (

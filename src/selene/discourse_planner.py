@@ -98,6 +98,12 @@ def build_supported_discourse_plan(payload: dict[str, Any] | None = None) -> dic
     answer_support = payload.get("answer_support") if isinstance(payload.get("answer_support"), dict) else {}
     thread_braid = payload.get("thread_braid") if isinstance(payload.get("thread_braid"), dict) else {}
     source_holds: list[dict[str, Any]] = []
+    composed = payload.get("whole_answer_composition") or {}
+    required_content = {str(item.get("id") or "") for item in obligations
+        if item.get("required") is not False and item.get("kind") not in {"acknowledgement", "closure"}}
+    composed_owns_content = bool(required_content and composed.get("applied") is True
+        and composed.get("supported_semantics_used") is True
+        and required_content <= set(composed.get("composition_order") or []))
     units = _content_units(
         payload.get("supported_content_units"),
         seed,
@@ -108,6 +114,7 @@ def build_supported_discourse_plan(payload: dict[str, Any] | None = None) -> dic
         answer_support,
         correction,
         source_holds,
+        composed_owns_content,
     )
     bindings = _bind_obligations(obligations, units)
     uncovered = [
@@ -202,6 +209,7 @@ def _content_units(
     answer_support: dict[str, Any],
     correction: dict[str, Any],
     source_holds: list[dict[str, Any]],
+    composed_owns_content: bool = False,
 ) -> list[dict[str, Any]]:
     raw: list[tuple[str, str, str, dict[str, Any]]] = []
     allowed_roles = set(ROLE_TO_SECTION_FUNCTION)
@@ -225,6 +233,13 @@ def _content_units(
             )
             continue
         raw.append((text, role, str(item.get("source") or "supplied_supported_content"), item))
+    if composed_owns_content:
+        # These units already represent every required material operation.
+        # Producer metadata stays inspectable upstream, rather than becoming
+        # unsolicited claims, assumptions or limitations in the user's reply.
+        seed = "" if raw else seed
+        support_points_value, examples_value, next_steps_value = [], [], []
+        answer_support, correction = {}, {}
     for index, sentence in enumerate(_sentences(seed)):
         raw.append((sentence, "thesis" if index == 0 else "support", "supplied_content_seed", seed_metadata))
     for value in _strings(support_points_value):

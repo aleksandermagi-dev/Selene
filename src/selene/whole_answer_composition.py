@@ -319,7 +319,7 @@ def compose_whole_answer(payload: dict[str, Any] | None = None) -> dict[str, Any
                     "subject": "I",
                     "predicate": "still need",
                     "object": missing_input,
-                    "text": f"I still need {missing_input} for that part.",
+                    "text": str(result.get("hold_expression") or f"I still need {missing_input} for that part."),
                     "required": True,
                     "supported": True,
                     "source_kind": "current_session_observation",

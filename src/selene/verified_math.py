@@ -797,7 +797,7 @@ def _extract_expression(prompt: str) -> str:
         return ""
     stripped = prompt.strip().rstrip("?.").strip()
     stripped = re.sub(
-        r"^(?:please\s+)?(?:what\s+is|calculate|compute|evaluate|verify|check\s+whether|is)\s+",
+        r"^(?:(?:also|additionally|next|finally)\s*,?\s+)?(?:please\s+)?(?:what\s+is|calculate|compute|evaluate|verify|check\s+whether|is)\s+",
         "",
         stripped,
         flags=re.IGNORECASE,
@@ -856,7 +856,7 @@ def _extract_expression(prompt: str) -> str:
         left = int(comparison.group("left"))
         right = int(comparison.group("right"))
         return f"{max(left, right)} - {min(left, right)}"
-    spans = [item.strip() for item in re.findall(r"[0-9.()+\-*/%^=×÷−\s]{3,}", prompt)]
+    spans = [item.strip().rstrip(".").strip() for item in re.findall(r"[0-9.()+\-*/%^=×÷−\s]{3,}", prompt)]
     candidates = [
         item
         for item in spans

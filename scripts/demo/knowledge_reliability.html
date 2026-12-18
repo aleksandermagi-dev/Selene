@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Selene · Reviewed Knowledge Demo</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; background:#0e1422; color:#edf1fa; }
+    * { box-sizing:border-box; } body { margin:0; padding:28px; } main { max-width:1450px; margin:auto; }
+    header { display:flex; justify-content:space-between; gap:24px; align-items:center; }
+    h1 { font-size:30px; margin:6px 0; letter-spacing:-.6px; } h2 { font-size:18px; margin:0 0 14px; }
+    p { margin:8px 0; line-height:1.5; } .muted { color:#aebbd1; font-size:14px; }
+    .eyebrow { color:#b3a5ff; text-transform:uppercase; letter-spacing:2px; font-size:12px; font-weight:700; }
+    button { background:#202b40; color:#edf1fa; border:1px solid #465670; border-radius:8px; padding:10px 15px; cursor:pointer; font:inherit; }
+    button:hover { background:#334260; } button:disabled { opacity:.45; cursor:default; }
+    .primary { background:#7261c9; border-color:#9686f0; } .toolbar { display:flex; gap:8px; flex-wrap:wrap; }
+    nav { display:flex; gap:7px; margin:24px 0 18px; flex-wrap:wrap; } nav button { font-size:13px; flex:1; }
+    nav button[aria-current="step"] { border-color:#b8a5ff; background:#353050; }
+    .stage { background:#1c2437; border-left:4px solid #ad99ff; padding:14px 18px; margin-bottom:18px; display:flex; align-items:center; justify-content:space-between; gap:12px; }
+    .grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; }
+    article { border:1px solid #344059; border-radius:12px; background:#171f30; padding:18px; min-width:0; }
+    .label { font-size:12px; text-transform:uppercase; letter-spacing:.6px; color:#aebbd1; margin-top:14px; }
+    .pill { display:inline-block; color:#c8baff; border:1px solid #72698c; background:#29243c; padding:3px 9px; border-radius:18px; font-size:12px; margin:2px 4px 4px 0; }
+    .good { color:#a4ebcf; border-color:#4c8976; background:#1c3931; } .hold { color:#ffd597; border-color:#957d52; background:#362f23; }
+    .source { white-space:pre-wrap; font-size:14px; } code { overflow-wrap:anywhere; font-size:12px; color:#c4cfea; }
+    .answer { grid-column:1/-1; border-color:#6e61a2; display:grid; grid-template-columns:1fr 2fr; gap:24px; }
+    .answer-text { font-size:25px; line-height:1.5; white-space:pre-wrap; } .absent { font-size:18px; color:#ffd597; }
+    .node { border-left:2px solid #887cbb; padding:0 0 12px 12px; margin:10px 0; }
+    details { margin-top:16px; color:#bac6da; } summary { cursor:pointer; }
+    pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:450px; overflow:auto; font-size:12px; background:#0c111d; padding:16px; }
+    footer { margin-top:20px; } .principle { font-size:18px; color:#d6cafc; margin:20px 0 8px; }
+    @media(max-width:950px) { .grid {grid-template-columns:repeat(2,minmax(0,1fr));} header {display:block;} .toolbar {margin-top:16px;} }
+    @media(max-width:650px) { body {padding:16px;} .grid {grid-template-columns:1fr;} .answer {grid-template-columns:1fr;} h1 {font-size:24px;} }
+    @media print { button, nav {display:none;} body {background:white;color:black;} article,.stage {background:white;color:black;} .muted,code {color:#444;} }
+  </style>
+</head>
+<body><main>
+  <header>
+    <div><div class="eyebrow">Selene · reusable reliability workflow</div><h1>From source to reviewed knowledge</h1><p class="muted">Fictional Aurora Tools · real teaching, approval, correction and answer machinery · disposable state</p></div>
+    <div class="toolbar"><button id="replay">Replay from start</button><button id="run" class="primary">Run fresh workflow</button></div>
+  </header>
+  <nav aria-label="Workflow steps" id="steps"></nav>
+  <section class="stage" aria-live="polite"><div><h2 id="stage-title"></h2><span class="muted" id="execution"></span></div><div class="toolbar"><button id="back">← Back</button><button id="next">Next →</button></div></section>
+  <section class="grid">
+    <article><h2>Source</h2><span class="pill" id="version"></span><p class="source" id="source"></p><div class="label">Attributed location</div><code id="source-ref"></code><details><summary>Document fingerprint</summary><code id="hash"></code></details></article>
+    <article><h2>Teaching</h2><div id="stages"></div><div class="label">Original-language reconstruction</div><p id="reconstruction"></p><div class="label">Distinct application</div><p id="application"></p><details><summary>Purpose, uncertainty and scope</summary><p id="why"></p><p id="why-unknown"></p><p id="scope"></p></details></article>
+    <article><h2>Verification</h2><div id="verification"></div><div class="label">Source statement</div><p id="statement"></p><div class="label">Inference — not another source fact</div><p id="inference"></p><div class="label">Limits / counterexample</div><p id="limits"></p><p id="counterexample"></p></article>
+    <article><h2>Approval</h2><div id="approval"></div><p id="approval-detail"></p><p class="muted">The real Aleks-controlled retention gate is invoked in disposable demo state. No resident approvals are changed.</p></article>
+    <article><h2>Active Knowledge</h2><div id="active"></div><p id="active-detail"></p><p class="muted">A retrieved document alone cannot supply this approved-knowledge answer.</p></article>
+    <article><h2>Correction History</h2><div id="history"></div><p class="muted" id="lineage"></p></article>
+    <article class="answer"><div><h2>Answer from approved knowledge</h2><p id="question"></p><span class="pill" id="answer-status"></span></div><div><div class="answer-text" id="answer"></div><div class="label">Answer provenance (including inherited ancestry)</div><code id="answer-refs"></code></div></article>
+  </section>
+  <p class="principle">Control what becomes usable knowledge. Preserve where it came from. Review corrections instead of silently overwriting.</p>
+  <details><summary>Technical receipts for this step</summary><pre id="receipt"></pre></details>
+  <footer><details open><summary>What this demo proves — and what it does not</summary><ul id="disclosures"></ul></details><p class="muted">Prepared learning evidence, no private data, no model training, no resident Chat activation. Next/Back replay snapshots of a completed real run; “Run fresh workflow” executes the machinery again in a new temporary database.</p></footer>
+</main>
+<script>
+  let report = __DEMO_REPORT__;
+  const token = __RUN_TOKEN__;
+  let step = 0, runs = 1;
+  const el = id => document.getElementById(id);
+  const text = (id, value) => { el(id).textContent = value || ''; };
+  const pill = (label, kind='') => { const node=document.createElement('span'); node.className='pill '+kind; node.textContent=label; return node; };
+  function render() {
+    const f=report.frames[step], t=f.teaching, e=t.express||{}, i=t.integrate||{}, a=f.answer;
+    text('stage-title', f.title); text('execution', `Run ${runs} completed in disposable state · showing saved step ${step+1} of ${report.frames.length}`);
+    el('back').disabled=step===0; el('next').disabled=step===report.frames.length-1;
+    el('steps').replaceChildren(...report.frames.map((frame,index)=>{ const b=document.createElement('button'); b.textContent=['Source v1','Teach & verify','Approve v1','Open correction','Review v2','Approve v2'][index]; if(index===step)b.setAttribute('aria-current','step'); b.onclick=()=>{step=index;render();};return b;}));
+    text('version', `Policy v${f.document.version} · ${f.document.replacement_days} days`); text('source',f.document.text); text('source-ref',f.document.source_ref);text('hash',f.document.sha256);
+    el('stages').replaceChildren(...['acquire','integrate','express'].map(stage=>pill(stage[0].toUpperCase()+stage.slice(1)+': '+(t[stage]?.status||'not yet recorded'), t[stage]?.status==='complete'?'good':'')));
+    text('reconstruction',e.explanation_in_original_language||'No reviewed learning evidence yet.');text('application',e.distinct_examples?.join(' '));
+    text('why',i.instructional_why_receipt?.explanatory_relationship);text('why-unknown',i.instructional_why_receipt?.unresolved_uncertainty);text('scope',i.scope_of_application);
+    el('verification').replaceChildren(pill(e.understanding_evaluation?.sufficient?'Evidence sufficient for review':'Awaiting learning evidence',e.understanding_evaluation?.sufficient?'good':'hold'));
+    if(e.source_alignment_confirmed)el('verification').append(pill('Source alignment confirmed','good'));
+    if(e.source_parroting_check?.passed)el('verification').append(pill('Non-parroting check passed','good'));
+    text('statement',t.acquire?.concepts?.[0]||'');text('inference',t.acquire?.relationships?.join(' '));text('limits',e.limits?.join(' '));text('counterexample',e.counterexamples?.join(' '));
+    const approved=f.approval.status==='approved_by_aleks';el('approval').replaceChildren(pill(approved?'Explicit demo approval recorded':'Not approved for this version',approved?'good':'hold'));
+    text('approval-detail',approved?'Complete lifecycle reviewed; retained as an approved knowledge resource.':'Evidence alone does not activate knowledge. The retention decision remains separate.');
+    el('active').replaceChildren(pill(a.active_concept_ids.length?`Active concept #${a.active_concept_ids[0]}`:'No ordinary active knowledge',a.active_concept_ids.length?'good':'hold'));
+    text('active-detail',a.active_concept_ids.length?f.history.find(n=>n.id===a.active_concept_ids[0])?.central_claim:'The ordinary approved-knowledge answer path has no eligible item.');
+    const states={proposed_understanding:'Proposed · not active',reopened_for_revision:'Held for correction',superseded:'Historical · superseded',approved_knowledge_resource:'Approved · active'};
+    el('history').replaceChildren(...f.history.map(n=>{const d=document.createElement('div');d.className='node';const p=document.createElement('p');p.textContent=`#${n.id} · ${n.central_claim}`;d.append(p,pill(states[n.state]||n.state,n.state==='superseded'?'hold':''));if(n.parent_concept_id){const note=document.createElement('p');note.className='muted';note.textContent=`Correction descendant of #${n.parent_concept_id} · root #${n.root_concept_id}. ${n.correction_reason}`;d.append(note);}return d;}));
+    text('lineage',f.history.length>1?'The 30-day content remains preserved. Only the reviewed lineage winner can become ordinary active knowledge.':'The initial version becomes the lineage root; it is not silently replaced.');
+    text('question',a.question);text('answer-status',a.status==='approved_knowledge_answer'?'Approved-knowledge answer':'Withheld — no active approved answer');text('answer',a.text||'No approved answer is available at this step.');el('answer').className='answer-text'+(a.text?'':' absent');text('answer-refs',a.source_refs.join(' → ')||'None — no answer emitted.');
+    text('receipt',JSON.stringify(f,null,2));
+    el('disclosures').replaceChildren(...report.disclosures.map(value=>{const li=document.createElement('li');li.textContent=value;return li;}));
+  }
+  el('back').onclick=()=>{if(step>0){step--;render();}};el('next').onclick=()=>{if(step<report.frames.length-1){step++;render();}};
+  el('replay').onclick=()=>{step=0;render();};
+  el('run').disabled=!token;
+  if(!token)el('run').textContent='Portable report · replay only';
+  el('run').onclick=async()=>{
+    const b=el('run');b.disabled=true;b.textContent='Running real workflow…';
+    try {const response=await fetch('/run',{method:'POST',headers:{'X-Demo-Token':token}});if(!response.ok)throw new Error('Fresh synthetic run did not complete.');report=await response.json();runs++;step=0;render();}
+    catch(error){text('execution',error.message+' No resident state was involved.');}
+    finally {b.disabled=false;b.textContent='Run fresh workflow';}
+  };
+  render();
+</script>
+</body></html>

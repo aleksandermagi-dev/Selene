@@ -420,7 +420,11 @@ def express_teaching_item(
     explanation = truncate(str(payload.get("explanation") or payload.get("teach_back") or ""), 3000).strip()
     distinct_examples = _text_list(payload.get("distinct_examples") or payload.get("application"))
     analogies = _text_list(payload.get("analogies"))
+    unobserved_forms = payload.get("unobserved_forms") if isinstance(payload.get("unobserved_forms"), dict) else {}
+    no_analogy = unobserved_forms.get("analogies") if isinstance(unobserved_forms.get("analogies"), dict) else {}
+    analogy_unobserved = no_analogy.get("state") == "not_observed" and len(str(no_analogy.get("reason") or "")) >= 20 and bool(_text_list(no_analogy.get("source_refs")))
     questions = _text_list(payload.get("questions"))
+    no_open_question_reason = truncate(str(payload.get("no_open_question_reason") or ""), 1000).strip()
     comparisons = _text_list(payload.get("comparisons"))
     participation = truncate(str(payload.get("conversational_participation") or ""), 3000).strip()
     source_alignment = payload.get("source_alignment") is True
@@ -450,8 +454,8 @@ def express_teaching_item(
     for name, present in (
         ("explanation_in_original_language", len(explanation) >= 30),
         ("distinct_examples", any(len(item) >= 25 for item in distinct_examples)),
-        ("analogies", bool(analogies)),
-        ("questions", bool(questions)),
+        ("analogies", bool(analogies) or analogy_unobserved),
+        ("questions", bool(questions) or len(no_open_question_reason) >= 20),
         ("comparisons", bool(comparisons)),
         ("natural_conversational_participation", len(participation) >= 30),
         ("source_alignment", source_alignment),
@@ -480,7 +484,9 @@ def express_teaching_item(
             explanation,
             *distinct_examples,
             *analogies,
+            str(no_analogy.get("reason") or ""),
             *questions,
+            no_open_question_reason,
             *comparisons,
             participation,
             *limits,
@@ -500,7 +506,11 @@ def express_teaching_item(
         "explanation_in_original_language": explanation,
         "distinct_examples": distinct_examples,
         "analogies": analogies,
+        "unobserved_forms": unobserved_forms,
+        "learner_evidence_manifest": payload.get("learner_evidence_manifest") or {},
         "questions": questions,
+        "question_formation_state": "formed" if questions else "no_question_formed" if no_open_question_reason else "unrecorded",
+        "no_open_question_reason": no_open_question_reason,
         "comparisons": comparisons,
         "natural_conversational_participation": participation,
         "limits": limits,
@@ -1109,6 +1119,8 @@ def _review_stored_lifecycle_expression(lifecycle: dict[str, Any]) -> dict[str, 
         *_text_list(express.get("distinct_examples")),
         *_text_list(express.get("analogies")),
         *_text_list(express.get("questions")),
+        str(express.get("no_open_question_reason") or ""),
+        str((express.get("unobserved_forms") or {}).get("analogies", {}).get("reason") or ""),
         *_text_list(express.get("comparisons")),
         str(express.get("natural_conversational_participation") or ""),
         *_text_list(express.get("limits")),
@@ -1140,3 +1152,24 @@ def _learning_state(payload: dict[str, Any]) -> str:
 
 def _with_guards(result: dict[str, Any]) -> dict[str, Any]:
     return {**result, **GUARDS}
+
+
+def invalidate_pending_teaching_item(conn: sqlite3.Connection, concept_id: int, reason: str) -> None:
+    """Invalidate from Acquire when unretained source material changes; retain runs."""
+    concept = _concept_row(conn, concept_id)
+    _require_editable_candidate(concept)
+    lifecycle = _lifecycle_for_payload(conn, {"concept_id": concept_id})
+    if not lifecycle:
+        return
+    if lifecycle["approval_status"] == "approved_by_aleks":
+        raise ValueError("Approved teaching requires a correction descendant")
+    snapshot = {"status": "source_revised_requires_new_evidence", "reason": reason,
+        "previous_acquire": lifecycle.get("acquire") or {},
+        "previous_integrate": lifecycle.get("integrate") or {},
+        "previous_express": lifecycle.get("express") or {}}
+    _store_run(conn, lifecycle["id"], concept_id, "source_revision", snapshot, _json_list(concept["source_refs"]))
+    conn.execute("""UPDATE selene_teaching_lifecycles SET current_stage='acquire_needs_review',
+        acquire_status='not_started', integrate_status='not_started', express_status='not_started',
+        acquire_json='{}',integrate_json='{}',express_json='{}',approval_status='awaiting_aleks_review',
+        updated_at=CURRENT_TIMESTAMP WHERE id=?""", (lifecycle["id"],))
+    conn.commit()

@@ -189,6 +189,8 @@ def plan_conversational_teaching_turn(
         return _with_guards({**base, "reason": "diagnostic_non_attribution_law"})
     if hard_boundary:
         return _with_guards({**base, "reason": "hard_boundary"})
+    if payload.get("focused_task_response_owned") is True:
+        return _with_guards({**base, "reason": "source_bound_task_return_owns_this_reply"})
 
     prior_kind = str(prior.get("question_kind") or "")
     if prior_kind == "teaching_invitation":
@@ -585,6 +587,7 @@ def build_learning_gap_owner_eligibility(
     bounded_inference_owner: dict[str, Any] | None = None,
     clarification_owner: dict[str, Any] | None = None,
     knowledge_context: dict[str, Any] | None = None,
+    answer_operations: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Prove that a teaching invitation is the remaining answer path."""
 
@@ -594,6 +597,18 @@ def build_learning_gap_owner_eligibility(
     inference = bounded_inference_owner if isinstance(bounded_inference_owner, dict) else {}
     clarification = clarification_owner if isinstance(clarification_owner, dict) else {}
     knowledge = knowledge_context if isinstance(knowledge_context, dict) else {}
+    operations = answer_operations if isinstance(answer_operations, dict) else {}
+    required_ids = {str(item) for item in operations.get("required_obligation_ids") or [] if str(item)}
+    completed_ids = {
+        str(item.get("obligation_id") or "")
+        for item in operations.get("results") or []
+        if isinstance(item, dict) and item.get("status") == "completed"
+        and item.get("operation_supported") is True and item.get("fields")
+        and str(item.get("source_result") or "").strip()
+        and str(item.get("expression_seed") or "").strip()
+    }
+    operations_available = bool(operations.get("canonical_ledger_used") is True
+        and required_ids and required_ids <= completed_ids)
     arbitration = (
         current.get("candidate_arbitration")
         if isinstance(current.get("candidate_arbitration"), dict)
@@ -660,6 +675,15 @@ def build_learning_gap_owner_eligibility(
             "status": str(knowledge.get("status") or "not_available"),
         },
     ]
+    represented = any(item["available"] for item in checks)
+    checks.append({
+        "owner": "completed_operations",
+        "available": operations_available and not represented,
+        "status": ("completed_operations_already_represented_by_answer_owner" if operations_available and represented
+            else "required_operations_completed" if operations_available else "required_operations_not_proved_complete"),
+        "required_obligation_ids": sorted(required_ids),
+        "completed_obligation_ids": sorted(completed_ids),
+    })
     available = [item for item in checks if item["available"]]
     all_exhausted = not available
     first_owner = str(available[0]["owner"] if available else "")
@@ -887,6 +911,8 @@ def _latest_assistant_question_handoff(conn: sqlite3.Connection, session_id: int
     except (json.JSONDecodeError, TypeError):
         return {}
     handoff = payload.get("assistant_question_handoff") if isinstance(payload, dict) else {}
+    if isinstance(handoff, dict) and handoff.get("clarification_basis") == "reviewed_consequence_comparison":
+        return {}  # The source-bound task-return owner consumes this answer.
     return handoff if isinstance(handoff, dict) and str(handoff.get("question_kind") or "") != "none" else {}
 
 

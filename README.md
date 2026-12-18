@@ -16,6 +16,10 @@ are complete for their documented scope. Phase work is paused, and Phase 9 has
 not started. The exact current state is recorded in
 [Selene Current Project Status](docs/evidence/SELENE_CURRENT_PROJECT_STATUS_20260829.md).
 
+The December 2026 source update adds Classroom, improves conversation task
+return and hardens the Library connection. It also includes an isolated Tendril
+file workbench prototype. [December 2026 update](docs/SELENE_DECEMBER_2026_UPDATE.md)
+
 ## What Selene Is
 
 Selene is a Windows-resident system whose responsibilities are separated into
@@ -121,7 +125,7 @@ and redundant-affirmation seams. See the
 [latest evidence](docs/evidence/SELENE_RELATIONAL_TRUST_AND_CONVERSATIONAL_SEAMS_20260921.md)
 and [Memory Metacognition evidence](docs/evidence/SELENE_MEMORY_METACOGNITION_20260921.md).
 
-Clean revision `a1e77a8` is packaged and installed. Package health, My Office
+The September 2026 reinstall used clean revision `a1e77a8`. Package health, My Office
 readiness, local-process capability enforcement, privacy exclusions, and
 protected transfer boundaries passed with zero warnings; resident continuity
 remained byte-for-byte unchanged.

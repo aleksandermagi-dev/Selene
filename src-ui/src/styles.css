@@ -1,3 +1,34 @@
+.classroomLayout { display: grid; grid-template-columns: minmax(190px, 260px) minmax(0, 1fr); gap: 1.25rem; align-items: start; }
+.classroomSurface { max-width: 1280px; margin: 0 auto; }
+.classroomSessions form, .classroomSessions button, .classroomComposer, .classroomLesson fieldset { display: grid; gap: .65rem; }
+.classroomSessions > button { width: 100%; text-align: left; margin: .5rem 0; }
+.classroomSessions button[aria-current="page"] { border-color: var(--accent-2); background: var(--accent-soft); }
+.classroomSessions span, .classroomHeading > span { color: var(--text-muted); font-size: .85rem; }
+.classroomMain { min-width: 0; display: grid; gap: 1rem; }
+.classroomHeading, .classroomActions, .classroomRule { display: flex; flex-wrap: wrap; align-items: center; gap: .8rem; }
+.classroomHeading h3 { margin-right: auto; }
+.classroomJump button { width: auto; }
+.classroomLesson { scroll-margin-block-start: 1rem; }
+.classroomTranscript { min-height: 180px; padding: .75rem; border: 1px solid var(--soft-border); border-radius: 16px; background: var(--front-panel-bg); }
+.classroomMessage { padding: .9rem 1.1rem; margin: .75rem 0; max-width: 90%; border-radius: 14px; }
+.classroomMessage p { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; margin: .5rem 0 0; }
+.classroomMessage.learner { background: var(--selene-bubble); color: var(--selene-text); }
+.classroomMessage.teacher { background: var(--user-bubble); color: var(--user-text); margin-left: auto; }
+.classroomLesson summary, .classroomReview summary { cursor: pointer; font-weight: 650; padding: .5rem 0; }
+.classroomLesson fieldset { border: 0; padding: 0; margin: 1rem 0; min-width: 0; }
+.classroomSurface label { display: grid; gap: .35rem; }
+.classroomSurface input:not([type="checkbox"]), .classroomSurface textarea, .classroomSurface select { width: 100%; min-width: 0; }
+.classroomCheck { display: flex !important; align-items: start; gap: .6rem !important; margin: 1rem 0; }
+.classroomCheck input { flex: none; margin-top: .25rem; width: 18px; height: 18px; }
+.classroomReview button { margin: .4rem .5rem .4rem 0; }
+.classroomError { border: 1px solid var(--accent-2); padding: 1rem; border-radius: 10px; }
+.classroomWelcome { padding: 2rem; }
+.classroomClarification summary { cursor: pointer; font-weight: 650; }
+.classroomClarification blockquote { margin: 1rem 0; padding-left: 1rem; border-left: 2px solid var(--accent-2); overflow-wrap: anywhere; }
+.classroomClarification fieldset { display: grid; gap: .75rem; min-width: 0; border: 0; padding: 1rem 0; }
+.classroomCausalRelation { border: 1px solid var(--soft-border) !important; border-radius: 12px; padding: 1rem !important; }
+@media (max-width: 880px) { .classroomLayout { grid-template-columns: 1fr; } .classroomMessage { max-width: 100%; } }
+
 :root {
   color-scheme: dark;
   font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -2401,3 +2432,9 @@ nav button.active, nav button:hover { background: var(--panel-alt); border-color
     font-size: 21px;
   }
 }
+
+.classroomSourceDialog { color: inherit; width: min(720px, 90vw); max-height: 85vh; overflow: auto; background: var(--panel, #111328); border: 1px solid #a89bdd; border-radius: 24px; padding: 24px; }
+.classroomSourceDialog::backdrop { background: #000a; }
+.classroomSourceDialog blockquote, .classroomEvidence section { white-space: pre-wrap; border-left: 2px solid #8176b2; padding-left: 16px; }
+.classroomSourceButton { margin-top: 8px; font-size: .8rem; opacity: .8; }
+.classroomEvidence { margin: 16px 0; }

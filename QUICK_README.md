@@ -62,13 +62,12 @@ automatic.
 
 ## Current Evidence
 
-The latest whole-repository stabilization passed 2,237 tests. The most recent
-production frontend is 493.45 kB (109.82 kB gzip), produces no Vite size
-warning, and keeps Study workspaces lazy-loaded. Memory Metacognition and the
-newest calibrated-trust and conversational-seam checkpoint are installed;
-package, privacy, readiness, and continuity verification passed cleanly.
+The December 2026 update includes Classroom, conversation improvements, and
+isolated Tendril development. The source checkpoint passed 2,774 tests. The
+Windows desktop package was rebuilt and checked on a copy of local state.
+[December 2026 update](docs/SELENE_DECEMBER_2026_UPDATE.md)
 
-For the exact development state, see
+For the earlier whole-system checkpoint, see
 [Selene Current Project Status](docs/evidence/SELENE_CURRENT_PROJECT_STATUS_20260829.md).
-For the newest bounded repair evidence, see
+For the September conversation repairs, see
 [Relational Trust and Conversational Seams](docs/evidence/SELENE_RELATIONAL_TRUST_AND_CONVERSATIONAL_SEAMS_20260921.md).

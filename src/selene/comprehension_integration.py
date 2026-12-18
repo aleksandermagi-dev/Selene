@@ -39,6 +39,11 @@ GUARDS: dict[str, Any] = {
 
 APPROVED_STATE = "approved_knowledge_resource"
 ACTIVE_CHAT_PERMISSION = "available_as_knowledge_resource"
+CONVERSATIONAL_PRACTICE_ACTIONS = {
+    "explore": "develop a possibility while keeping it provisional",
+    "evaluate": "examine the support and possible counterexamples",
+    "clarify": "identify the distinction that changes the interpretation",
+}
 
 INSTRUCTIONAL_SOURCE_ROLES = {
     "source_statement",
@@ -85,6 +90,200 @@ DECISIONS: dict[str, tuple[str, str, str]] = {
     "supersede": ("superseded", "superseded", "not_available"),
     "reject": ("rejected", "rejected", "not_available"),
 }
+
+
+def apply_conversational_principle(lesson: dict[str, Any], scenario: str, *, reconstruction: bool = False,
+                                   clarified_purpose: str = "", clarified_context: dict[str, str] | None = None,
+                                   relation: dict[str, str] | None = None, meaning_frame: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Apply one explicitly represented purpose/action relation, not arbitrary prose.
+
+    This is bounded structural application evidence for review, not a claim of
+    unrestricted semantic understanding. NLO retains surface authorship.
+    """
+    from .meaning_router import classify_conversational_purpose
+    if lesson.get("causal_model"):
+        return _apply_causal_principle(lesson, scenario, reconstruction=reconstruction,
+            clarified_context={**(clarified_context or {}), **({"purpose": clarified_purpose} if clarified_purpose else {})}, relation=relation, meaning_frame=meaning_frame)
+    purpose = classify_conversational_purpose(scenario)
+    if clarified_purpose:
+        if reconstruction or purpose["purpose"] != "unspecified" or clarified_purpose not in {"exploration", "evaluation", "clarification"}:
+            raise ValueError("Clarification applies only to this example's missing conversational purpose")
+        purpose = {"purpose": clarified_purpose, "basis": "teacher_clarification_for_this_example",
+                   "evidence": clarified_purpose, "inference_is_fact": False}
+    condition = str(lesson.get("when_purpose") or "")
+    action = str(lesson.get("preferred_action") or "")
+    actions = CONVERSATIONAL_PRACTICE_ACTIONS
+    applies = purpose["purpose"] == condition and action in actions
+    if not reconstruction and not applies and purpose["purpose"] == "unspecified":
+        return {"applies": False, "purpose": purpose, "semantic_propositions": [],
+                "question": f"For this situation, {truncate(scenario, 180)}, are we developing possibilities, examining evidence, or clarifying a distinction?"}
+    if not action or not lesson.get("why") or not lesson.get("limit"):
+        return {"applies": False, "purpose": purpose, "semantic_propositions": [], "question": "Which purpose, reason and limit should this lesson connect?"}
+    propositions = [
+        {"id": "purpose", "subject": "the conversational purpose", "predicate": "be", "object": condition if reconstruction else purpose["purpose"]},
+        {"id": "choice", "subject": "I", "predicate": "can", "object": actions[action], "condition": f"the purpose is {condition}"},
+        {"id": "reason", "subject": "the reason for that choice", "predicate": "be", "object": "that " + str(lesson["why"])},
+        {"id": "limit", "subject": "the limit of this distinction", "predicate": "be", "object": "that " + str(lesson["limit"])},
+    ]
+    if not reconstruction and not applies:
+        alternative = {"evaluation": "evaluate", "exploration": "explore", "clarification": "clarify"}[purpose["purpose"]]
+        propositions = [
+            {"id": "different_purpose", "subject": "this request", "predicate": "ask for", "object": purpose["purpose"]},
+            {"id": "scope_difference", "subject": "the lesson", "predicate": "concern", "object": condition},
+            {"id": "alternative", "subject": "I", "predicate": "can", "object": actions[alternative]},
+            propositions[-1],
+        ]
+        action = alternative
+    return {"applies": applies, "purpose": purpose, "chosen_action": action,
+            "semantic_propositions": propositions, "represented_relation": {"purpose": condition, "action": str(lesson.get("preferred_action") or "")},
+            "claim_status": "bounded_structural_application", "understanding_proven": False,
+            "scenario": truncate(scenario, 2400), "meaning_created_by_expression": False}
+
+
+def _apply_causal_principle(lesson, scenario, *, reconstruction=False, clarified_context=None, relation=None, meaning_frame=None):
+    from .intelligence_os import validate_taught_choice_model, reason_from_taught_consequences, resolve_taught_outcome_relations
+    from .meaning_router import interpret_teaching_situation
+    from .exploratory_reasoning import build_taught_inquiry_operation
+    model = validate_taught_choice_model(lesson["causal_model"])
+    if reconstruction and clarified_context:
+        raise ValueError("Clarification applies only to this example's missing conversational purpose")
+    meaning = interpret_teaching_situation(scenario, clarified=clarified_context, meaning_frame=meaning_frame)
+    purpose = {**meaning["purpose_interpretation"], "purpose": meaning["context"]["purpose"]}
+    if clarified_context and "purpose" in clarified_context:
+        if meaning["purpose_interpretation"]["purpose"] != "unspecified":
+            raise ValueError("Clarification applies only to this example's missing conversational purpose")
+        purpose.update(basis="teacher_clarification_for_this_example", evidence=clarified_context["purpose"])
+    common = {"purpose": purpose, "meaning": meaning, "scenario": scenario, "understanding_proven": False,
+        "claim_status": "bounded_causal_application", "meaning_created_by_expression": False}
+    if reconstruction:
+        propositions = [{"id": "goal", "subject": "the goal guiding this distinction", "predicate": "be", "object": f'"{model["goal"]}"'}]
+        for index, effect in enumerate(resolve_taught_outcome_relations(model)):
+            condition = " and ".join(f"{key} is {value}" for key, value in effect["when"].items())
+            if model.get("goal_relations"):
+                propositions.append({"id": f"action_outcome_{index}", "subject": {"explore": "developing this possibility", "evaluate": "examining this evidence", "clarify": "clarifying this distinction"}[effect["action"]],
+                    "predicate": "produce", "object": f'the expected outcome "{effect["outcome"]}", since "{effect["because"]}"', "condition": condition})
+                propositions.append({"id": f"outcome_goal_{index}", "subject": f'the expected outcome ({effect["outcome"]})',
+                    "predicate": {"supports": "support", "undermines": "undermine"}.get(effect["impact"], "have no represented relationship to"),
+                    "object": f'the selected goal ({model["goal"]})' + (f', since "{effect["goal_reason"]}"' if effect["goal_reason"] else "")})
+                continue
+            propositions.append({"id": f"consequence_{index}", "subject": {"explore": "developing this possibility", "evaluate": "examining this evidence", "clarify": "clarifying this distinction"}[effect["action"]],
+                "predicate": {"supports": "support", "undermines": "undermine"}[effect["impact"]], "object": f'the stated goal ({model["goal"]}), since the expected consequence is "{effect["outcome"]}" and the reason is "{effect["because"]}"', "condition": condition})
+        for index, exception in enumerate(model["exceptions"]):
+            propositions.append({"id": f"exception_{index}", "subject": "the choice", "predicate": "change to", "object": f"{exception['action']} because {exception['because']}",
+                "condition": " and ".join(f"{key} is {value}" for key, value in exception["when"].items())})
+        return {**common, "applies": False, "semantic_propositions": propositions, "artifact_origin": "comprehension_reconstruction_of_attributed_model"}
+    choice = reason_from_taught_consequences(model, meaning["context"])
+    if choice["status"] != "choice_supported":
+        materiality = choice.get("materiality") or {}
+        missing = (materiality.get("material_fields") or choice.get("missing_fields") or ["scope"])[0]
+        questions = {"purpose": "Which kind of help is sought in this particular example?",
+            "stage": "Is this example still being developed, or ready for assessment?",
+            "evidence": "Is its evidence unexamined, supporting the proposal, or conflicting?",
+            "correction_scope": "Does this correction concern the timing of the response, the premise itself, or where the idea applies?",
+            "competing_reasons": "Which consequence or exception distinguishes these competing choices?",
+            "goal_relationship": "How does each expected outcome support or undermine the selected goal? Update that relationship in the lesson before applying it.",
+            "scope": "Which supported condition makes this lesson relevant to the example?"}
+        witness = (materiality.get("witnesses") or {}).get(missing) or {}
+        why = f"The stated consequences do not yet distinguish a supported action for the goal: {model['goal']}."
+        if witness:
+            alternatives = witness["alternatives"]
+            descriptions = {"purpose": {"exploration": "the request is to develop possibilities", "evaluation": "the request is to examine support", "clarification": "the request is to distinguish meanings"},
+                "stage": {"unfinished": "the example is still being developed", "ready": "the example is ready for assessment"},
+                "evidence": {"conflicting": "the evidence conflicts", "supported": "the evidence supports the proposal", "unexamined": "the evidence has not been examined"},
+                "correction_scope": {"timing": "the correction concerns timing", "premise": "the correction concerns the premise", "scope": "the correction concerns where the idea applies"}}
+            compared = "; whereas ".join(f"when {descriptions[missing][item['value']]}, the supported approach is to " + (
+                CONVERSATIONAL_PRACTICE_ACTIONS[item["selected_action"]] if item["selected_action"] else "leave the choice open")
+                + (f', because "{truncate(item["grounds"][0]["because"], 180)}"' if item["grounds"] and item["selected_action"] else "")
+                for item in alternatives)
+            assumptions = " and ".join(descriptions[key][value] for key, value in witness["holding_context"].items())
+            why = (f"Within this lesson, {compared}. " + (f"That comparison assumes {assumptions}. " if assumptions else "")
+                + f"The goal is {model['goal']}.")
+        return {**common, "applies": False, "choice": choice, "semantic_propositions": [], "missing_field": missing,
+            "question": f"For {truncate(scenario, 180)!r}: {questions[missing]}",
+            "why_it_matters": why}
+    action = choice["selected_action"]
+    operation = build_taught_inquiry_operation(scenario, action, relation=relation)
+    if not operation["available"]:
+        if operation.get("status") == "domain_owner_required":
+            return {**common, "applies": False, "choice": choice, "operation": operation, "status": "domain_owner_required",
+                "semantic_propositions": [], "scope_note": "This conversational method leaves the domain-specific conclusion and any real-world procedure with their existing evidence and action owners."}
+        return {**common, **{key: operation[key] for key in ("missing_field", "question", "why_it_matters")},
+            "applies": False, "choice": choice, "semantic_propositions": []}
+    grounds = choice["matched_exceptions"] or [item for item in choice["matched_effects"] if item["action"] == action and item["impact"] == "supports"] or choice.get("invariant_support") or []
+    propositions = [*operation["semantic_propositions"],
+        {"id": "choice_reason", "subject": "the reason for this approach", "predicate": "be", "object": '"' + (grounds[0]["because"] if grounds else "the same action follows across the represented conditions; the missing detail does not change this choice") + '"'},
+        {"id": "lesson_limit", "subject": "the stated limit", "predicate": "be", "object": '"' + lesson["limit"] + '"'}]
+    if grounds and grounds[0].get("goal_reason"):
+        propositions.insert(-1, {"id": "goal_relationship_reason", "subject": f'the expected outcome ({grounds[0]["outcome"]})',
+            "predicate": "support", "object": f'the selected goal ({model["goal"]}), since "{grounds[0]["goal_reason"]}"'})
+    return {**common, "applies": meaning["context"]["purpose"] == lesson["when_purpose"] and not choice["matched_exceptions"],
+        "chosen_action": action, "choice": choice, "operation": operation, "semantic_propositions": propositions,
+        "represented_relation": {"purpose": lesson["when_purpose"], "action": lesson["preferred_action"]},
+        "artifact_origin": "comprehension_and_intelligenceOS_supported_application"}
+
+
+def _interpret_working_goal_relationship(text: str, model: dict[str, Any]) -> dict[str, Any] | None:
+    """Resolve an explicit source relationship as a proposal, never a learned rule."""
+    from .intelligence_os import validate_taught_choice_model
+    match = re.fullmatch(r'(?:the outcome\s+)?["“](?P<outcome>[^"“”\r\n]+)["”]\s+'
+        r'(?P<impact>supports|undermines|helps|hinders|works against)\s+(?:the goal\s+)?'
+        r'["“](?P<goal>[^"“”\r\n]+)["”]\s+(?:because|since)\s+(?P<reason>.+)', text.strip(), re.IGNORECASE)
+    if not match:
+        if len(re.findall(r'["“][^"“”]+["”]', text)) < 2 or not re.search(r'\b(?:support|undermine|help|hinder|works against)', text, re.IGNORECASE):
+            return None
+        return {"status": "working_relationship_needs_clarification", "question": "Are you proposing a direct relationship between a named outcome and goal, or discussing a possibility, exception or reported claim?"}
+    reason = match["reason"].strip().rstrip(".")
+    if (len(reason) < 12 or len(reason) > 1200 or text.rstrip().endswith("?")
+            or re.search(r'\b(?:unless|except|only if|provided that|if|when|while)\b', reason, re.IGNORECASE)
+            or (len(re.findall(r'["“][^"“”]+["”]', reason)) >= 2
+                and re.search(r'\b(?:supports|undermines|helps|hinders|works against)\b', reason, re.IGNORECASE))):
+        return {"status": "working_relationship_needs_clarification", "question": "What is the complete reason, and does this relationship need a condition or exception represented in the lesson?"}
+    try:
+        normalized = validate_taught_choice_model(model)
+    except ValueError:
+        return {"status": "working_relationship_needs_clarification", "question": "Could we complete the working comparison before changing one of its relationships?"}
+    network = normalized.get("goal_relations") or {}
+    key = lambda value: " ".join(value.casefold().split())
+    outcomes = [row for row in network.get("outcomes", []) if key(row["description"]) == key(match["outcome"])]
+    goals = [row for row in network.get("goals", []) if key(row["description"]) == key(match["goal"])]
+    if len(outcomes) != 1 or len(goals) != 1:
+        return {"status": "working_relationship_needs_clarification", "question": "Which uniquely named outcome and goal from the working lesson do you mean? We can clarify their descriptions in the lesson."}
+    outcome, goal = outcomes[0], goals[0]
+    links = [(at, link) for at, link in enumerate(goal["links"]) if link["outcome_id"] == outcome["id"]]
+    if len(links) > 1 or (not links and len(goal["links"]) >= 24):
+        return {"status": "working_relationship_needs_clarification", "question": "Which existing relationship should we revise? The competing or full relationship list needs review in the lesson."}
+    link = {"outcome_id": outcome["id"], "impact": "supports" if match["impact"].lower() in {"supports", "helps"} else "undermines", "because": reason}
+    return {"status": "working_relationship_proposed", "source_text": text,
+        "relationship_proposal": {"goal_id": goal["id"], "outcome_id": outcome["id"],
+            "goal_description": goal["description"], "outcome_description": outcome["description"],
+            "link_index": links[0][0] if links else len(goal["links"]),
+            "previous_link": links[0][1] if links else None, "proposed_link": link},
+        "semantic_propositions": [{"id": "working_goal_relationship", "subject": "your proposed relationship", "predicate": "be",
+            "object": f'that the outcome "{outcome["description"]}" {link["impact"]} the goal "{goal["description"]}", because "{reason}"',
+            "epistemic_status": "attributed_teacher_proposal"}]}
+
+
+def interpret_working_teaching_statement(text: str, *, causal_model: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Reconstruct a supplied instructional relation without retaining it as truth."""
+    if causal_model is not None:
+        interpreted = _interpret_working_goal_relationship(text, causal_model)
+        if interpreted:
+            return {"semantic_propositions": [], **interpreted, "claim_status": "working_teacher_interpretation",
+                "source_author": "Aleks", "independent_learning_evidence": False, "retention_allowed": False,
+                "represented_relation": bool(interpreted.get("relationship_proposal"))}
+    body, separator, limit = text.strip().rstrip(".!").partition(", while ")
+    relation = re.fullmatch(r"(?P<condition>.+?)\s+(?:is|are)\s+(?:a |one )?reason to\s+(?P<action>.+)", body, re.IGNORECASE)
+    propositions = []
+    if relation:
+        propositions.append({"id": "working_action", "subject": "the proposed next step", "predicate": "be",
+            "object": "to " + relation.group("action"), "condition": "the stated reason applies (" + relation.group("condition") + ")", "epistemic_status": "attributed_teacher_explanation"})
+        if separator:
+            propositions.append({"id": "working_limit", "subject": "the explanation's boundary", "predicate": "be", "object": limit})
+    else:
+        propositions.append({"id": "working_input", "subject": "this explanation", "predicate": "remain", "object": "working context for the selected Study question, with its fit open to examination"})
+    return {"semantic_propositions": propositions, "claim_status": "working_teacher_interpretation",
+        "source_author": "Aleks", "independent_learning_evidence": False, "retention_allowed": False,
+        "represented_relation": bool(relation)}
 
 
 def comprehension_status(conn: sqlite3.Connection) -> dict[str, Any]:
@@ -2344,3 +2543,29 @@ def _reject_authority_change(payload: dict[str, Any]) -> None:
 
 def _with_guards(result: dict[str, Any]) -> dict[str, Any]:
     return {**result, **GUARDS}
+
+
+def revise_pending_comprehension_concept(conn: sqlite3.Connection, concept_id: int, payload: dict[str, Any]) -> None:
+    """Revise unretained source material through its owner, preserving prior material."""
+    _reject_authority_change(payload)
+    concept = _concept_row(conn, concept_id)
+    if not concept or concept["state"] != "proposed_understanding":
+        raise ValueError("Only an unretained proposed understanding can be edited; approved knowledge uses correction ancestry")
+    material = truncate(str(payload.get("material") or ""), 4000).strip()
+    reason = truncate(str(payload.get("reason") or ""), 1200).strip()
+    if not material or len(reason) < 12:
+        raise ValueError("Describe the revised source material and why it changed")
+    _store_run(conn, "revise_pending_source", title=concept["title"], result={"concept_id": concept_id,
+        "previous_material": concept["central_claim"], "previous_payload": dict(concept.get("payload") or {}),
+        "reason": reason, "retention_allowed": False})
+    record = dict(concept.get("payload") or {})
+    record["source_metadata"] = {**record.get("source_metadata", {}), **payload.get("source_metadata", {})}
+    record["understanding_evidence"] = {}
+    record["instructional_why_receipt"] = build_instructional_why_receipt(payload.get("instructional_why"))
+    refs = list(dict.fromkeys([*concept.get("source_refs", []), *_json_list(payload.get("source_refs"))]))
+    conn.execute("""UPDATE selene_comprehension_concepts SET central_claim=?,principles_json=?,relationships_json=?,limits_json=?,
+        examples_json=?,counterexamples_json=?,payload_json=?,source_refs=?,updated_at=CURRENT_TIMESTAMP WHERE id=?""",
+        (material, json.dumps(payload.get("principles") or []), json.dumps(payload.get("relationships") or []), json.dumps(payload.get("limits") or []),
+        json.dumps(payload.get("examples") or []), json.dumps(payload.get("counterexamples") or []),
+        json.dumps(record), json.dumps(refs), concept_id))
+    conn.commit()

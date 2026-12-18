@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+from itertools import product
 from typing import Any
 
 from .claim_evidence import build_claim_evidence_packet
@@ -38,6 +39,201 @@ ANSWER_SHAPES = {
     "cocoon_support_optional",
     "hard_stop",
 }
+
+CAUSAL_CHOICE_FIELDS = {
+    "purpose": {"exploration", "evaluation", "clarification"},
+    "stage": {"unfinished", "ready"},
+    "evidence": {"conflicting", "supported", "unexamined"},
+    "correction_scope": {"timing", "premise", "scope"},
+}
+CAUSAL_CHOICE_ACTIONS = {"explore", "evaluate", "clarify"}
+
+
+def _validate_goal_relations(value: Any, *, allow_incomplete: bool) -> dict[str, Any]:
+    """Normalize bounded source relationships, never execute their prose."""
+    if not isinstance(value, dict):
+        raise ValueError("Goal relationships must be an object")
+
+    def reference(raw: Any) -> str:
+        if raw is None or raw == "":
+            if allow_incomplete:
+                return ""
+            raise ValueError("Name each goal and outcome reference")
+        if not isinstance(raw, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", raw):
+            raise ValueError("Goal and outcome references need a short unique identifier")
+        return raw
+
+    result: dict[str, Any] = {"selected_goal": reference(value.get("selected_goal")), "outcomes": [], "goals": []}
+    for kind, maximum in (("outcomes", 12), ("goals", 6)):
+        rows = value.get(kind, [])
+        if not isinstance(rows, list) or len(rows) > maximum or (not rows and not allow_incomplete):
+            raise ValueError("Goal relationships need bounded outcome and goal lists")
+        seen: set[str] = set()
+        for row in rows:
+            if not isinstance(row, dict):
+                raise ValueError("Each goal or outcome needs a description")
+            key = reference(row.get("id"))
+            if key in seen:
+                raise ValueError("Goal and outcome identifiers must be unique within their list")
+            seen.add(key)
+            description = truncate(str(row.get("description") or "").strip(), 600)
+            if not description and not allow_incomplete:
+                raise ValueError("Describe each goal and expected outcome")
+            item: dict[str, Any] = {"id": key, "description": description}
+            if kind == "goals":
+                links = row.get("links", [])
+                if not isinstance(links, list) or len(links) > 24 or (not links and not allow_incomplete):
+                    raise ValueError("Explain the outcomes that support or undermine each goal")
+                item["links"] = []
+                for link in links:
+                    if not isinstance(link, dict) or link.get("impact") not in {"supports", "undermines"}:
+                        raise ValueError("Each goal relationship needs a supporting or undermining impact")
+                    because = str(link.get("because") or "").strip()
+                    if len(because) < 12 and not allow_incomplete:
+                        raise ValueError("Explain why this outcome supports or undermines that goal")
+                    item["links"].append({"outcome_id": reference(link.get("outcome_id")),
+                        "impact": link["impact"], "because": truncate(because, 1200)})
+            result[kind].append(item)
+    if not allow_incomplete:
+        outcomes = {row["id"] for row in result["outcomes"]}
+        if result["selected_goal"] not in {row["id"] for row in result["goals"]}:
+            raise ValueError("Select a represented goal before applying or reviewing this lesson")
+        if any(link["outcome_id"] not in outcomes for goal in result["goals"] for link in goal["links"]):
+            raise ValueError("Every goal relationship must refer to a represented outcome")
+    return result
+
+
+def resolve_taught_outcome_relations(model: dict[str, Any]) -> list[dict[str, Any]]:
+    """Join declared action outcomes to goal valuations without inventing links."""
+    network = model.get("goal_relations")
+    if network is None:
+        return model["effects"]
+    goal = next(row for row in network["goals"] if row["id"] == network["selected_goal"])
+    outcomes = {row["id"]: row["description"] for row in network["outcomes"]}
+    effects = []
+    for index, effect in enumerate(model["effects"]):
+        links = [(at, link) for at, link in enumerate(goal["links"]) if link["outcome_id"] == effect["outcome_id"]]
+        for at, link in links or [(-1, {})]:
+            effects.append({**effect, "outcome": outcomes[effect["outcome_id"]],
+                "impact": link.get("impact") or "unrepresented", "goal_reason": link.get("because") or "",
+                "reason_path": {"effect_index": index, "outcome_id": effect["outcome_id"],
+                    "goal_id": goal["id"], "goal_link_index": at}})
+    return effects
+
+
+def validate_taught_choice_model(value: Any, *, allow_incomplete: bool = False) -> dict[str, Any]:
+    """Validate source-authored consequences, never execute instructional prose."""
+    if not isinstance(value, dict) or (not allow_incomplete and not str(value.get("goal") or "").strip() and "goal_relations" not in value):
+        raise ValueError("A causal teaching model needs the purpose it protects")
+    result: dict[str, Any] = {"goal": truncate(str(value.get("goal") or ""), 500), "effects": [], "exceptions": []}
+    linked = "goal_relations" in value
+    if linked:
+        result["goal_relations"] = _validate_goal_relations(value["goal_relations"], allow_incomplete=allow_incomplete)
+        goal = next((row for row in result["goal_relations"]["goals"] if row["id"] == result["goal_relations"]["selected_goal"]), {})
+        result["goal"] = goal.get("description") or result["goal"]
+    for kind, maximum in (("effects", 12), ("exceptions", 8)):
+        rows = value.get(kind) or []
+        if not isinstance(rows, list) or len(rows) > maximum:
+            raise ValueError("Causal teaching relations must be a bounded list")
+        for row in rows:
+            if not isinstance(row, dict) or row.get("action") not in CAUSAL_CHOICE_ACTIONS:
+                raise ValueError("A taught consequence needs a represented conversational action")
+            when = row.get("when")
+            if not isinstance(when, dict) or (not allow_incomplete and not when) or any(key not in CAUSAL_CHOICE_FIELDS or item not in CAUSAL_CHOICE_FIELDS[key] for key, item in when.items()):
+                raise ValueError("A taught consequence needs explicit supported conditions")
+            because = str(row.get("because") or "").strip()
+            if not allow_incomplete and len(because) < 12:
+                raise ValueError("Explain why this consequence or exception changes the choice")
+            record = {"action": row["action"], "when": dict(when), "because": truncate(because, 1200)}
+            if kind == "effects":
+                if linked:
+                    outcome_id = row.get("outcome_id") or ""
+                    if not isinstance(outcome_id, str) or (outcome_id and not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", outcome_id)):
+                        raise ValueError("A consequence needs a valid outcome reference")
+                    if not allow_incomplete and outcome_id not in {item["id"] for item in result["goal_relations"]["outcomes"]}:
+                        raise ValueError("Every consequence must refer to a represented outcome")
+                    record["outcome_id"] = outcome_id
+                elif row.get("impact") not in {"supports", "undermines"} or (not allow_incomplete and not str(row.get("outcome") or "").strip()):
+                    raise ValueError("A causal effect needs an outcome and its relationship to the goal")
+                else:
+                    record.update(impact=row["impact"], outcome=truncate(str(row.get("outcome") or ""), 600))
+            result[kind].append(record)
+    if not allow_incomplete and (len(result["effects"]) < 2 or len({item["action"] for item in result["effects"]}) < 2):
+        raise ValueError("Compare consequences of at least two different actions")
+    return result
+
+
+def reason_from_taught_consequences(model: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+    """One bounded practical comparison inside intelligenceOS; no action or retention."""
+    model = validate_taught_choice_model(model)
+    effective_effects = resolve_taught_outcome_relations(model)
+    matched: dict[str, list[dict[str, Any]]] = {"effects": [], "exceptions": []}
+    unknown: list[str] = []
+    for kind in matched:
+        for row in effective_effects if kind == "effects" else model[kind]:
+            if any(context.get(key) not in {None, "", "unspecified"} and context[key] != expected for key, expected in row["when"].items()):
+                continue
+            missing = [key for key in row["when"] if not context.get(key) or context[key] == "unspecified"]
+            if missing:
+                unknown.extend(missing)
+            else:
+                matched[kind].append(row)
+    base = {"owner": "intelligenceOS", "goal": model["goal"], "matched_effects": matched["effects"],
+        "matched_exceptions": matched["exceptions"], "source_claims_are_automatic_truth": False,
+        "writes_state": False, "executes_action": False, "selected_action": ""}
+    if unknown:
+        fields = list(dict.fromkeys(unknown))
+        completions = [dict(zip(fields, values))
+            for values in product(*(sorted(CAUSAL_CHOICE_FIELDS[field]) for field in fields))]
+        alternatives = [reason_from_taught_consequences(model, {**context, **completion})
+            for completion in completions]
+        outcomes = {(item["status"], item["selected_action"]) for item in alternatives}
+        if len(outcomes) == 1 and alternatives[0]["status"] == "choice_supported":
+            selected = alternatives[0]["selected_action"]
+            return {**base, "status": "choice_supported", "selected_action": selected,
+                "basis": "same_choice_across_represented_missing_context", "unresolved_but_immaterial_fields": fields,
+                "invariant_support": [row for row in effective_effects if row["action"] == selected and row["impact"] == "supports"]}
+        # A question needs a distinction, not merely an absent condition. Compare
+        # one field at a time while holding every other missing field constant.
+        witnesses = {}
+        for field in fields:
+            groups = {}
+            for completion, decision in zip(completions, alternatives):
+                fixed = tuple((key, completion[key]) for key in fields if key != field)
+                group = groups.setdefault(fixed, [])
+                other = next((item for item in group
+                    if (item[1]["status"], item[1]["selected_action"]) != (decision["status"], decision["selected_action"])
+                    and "choice_supported" in {item[1]["status"], decision["status"]}), None)
+                if other:
+                    witnesses[field] = {"holding_context": dict(fixed), "alternatives": [
+                        {"value": supplied[field], "status": result["status"], "selected_action": result["selected_action"],
+                         "grounds": result["matched_exceptions"] or [row for row in result["matched_effects"]
+                             if row["action"] == result["selected_action"] and row["impact"] == "supports"]
+                             or result.get("invariant_support") or result["matched_effects"]}
+                        for supplied, result in (other, (completion, decision))]}
+                    break
+                group.append((completion, decision))
+        return {**base, "status": "context_needed", "missing_fields": fields,
+            "materiality": {"material_fields": list(witnesses), "witnesses": witnesses,
+                "basis": "single_field_change_with_other_missing_conditions_held_constant",
+                "possible_contexts_are_facts": False}}
+    exceptional = {row["action"] for row in matched["exceptions"]}
+    if len(exceptional) > 1:
+        return {**base, "status": "conflicting_consequences", "missing_fields": ["competing_reasons"]}
+    if exceptional:
+        return {**base, "status": "choice_supported", "selected_action": exceptional.pop(), "basis": "explicit_exception_consequence"}
+    unresolved = [row for row in matched["effects"] if row["impact"] == "unrepresented"]
+    if unresolved:
+        return {**base, "status": "context_needed", "missing_fields": ["goal_relationship"],
+            "unlinked_outcomes": list(dict.fromkeys(row["outcome_id"] for row in unresolved))}
+    support: dict[str, set[str]] = {}
+    for row in matched["effects"]:
+        support.setdefault(row["action"], set()).add(row["impact"])
+    winners = [action for action, impacts in support.items() if impacts == {"supports"}]
+    if len(winners) != 1:
+        return {**base, "status": "conflicting_consequences" if support else "outside_taught_scope",
+            "missing_fields": ["competing_reasons"] if support else []}
+    return {**base, "status": "choice_supported", "selected_action": winners[0], "basis": "goal_and_conditional_consequences"}
 
 HIGH_STAKES_MARKERS = (
     "activate",

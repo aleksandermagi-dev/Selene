@@ -4,6 +4,8 @@ import http.client
 import json
 import threading
 
+import pytest
+
 import selene.sidecar as sidecar_module
 from selene.db import connect
 from selene.mobile_chat import (
@@ -221,8 +223,16 @@ def test_mobile_sidecar_routes_block_non_chat_actions(tmp_path):
     assert blocked["guard_flags"]["activation_change"] == "none"
 
 
-def test_nonlocal_surface_exposes_only_static_mobile_and_paired_mobile_api(tmp_path, monkeypatch):
+@pytest.mark.parametrize("verbose", [False, True])
+def test_nonlocal_surface_exposes_only_static_mobile_and_paired_mobile_api(
+    tmp_path, monkeypatch, capfd, verbose
+):
     monkeypatch.setenv("SELENE_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(sidecar_module, "local_log_dir", lambda: tmp_path / "logs")
+    if verbose:
+        monkeypatch.setenv("SELENE_VERBOSE", "1")
+    else:
+        monkeypatch.delenv("SELENE_VERBOSE", raising=False)
     web_root = tmp_path / "dist-ui"
     web_root.mkdir()
     (web_root / "index.html").write_text("<html><head></head><body>Selene mobile</body></html>", encoding="utf-8")
@@ -250,7 +260,7 @@ def test_nonlocal_surface_exposes_only_static_mobile_and_paired_mobile_api(tmp_p
         page_conn.close()
 
         blocked_conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
-        blocked_conn.request("GET", "/api/dashboard", headers={"X-Selene-Mobile-Pairing": token})
+        blocked_conn.request("GET", f"/api/dashboard?pairing={token}", headers={"X-Selene-Mobile-Pairing": token})
         blocked_response = blocked_conn.getresponse()
         blocked = json.loads(blocked_response.read().decode("utf-8"))
         blocked_conn.close()
@@ -287,7 +297,18 @@ def test_nonlocal_surface_exposes_only_static_mobile_and_paired_mobile_api(tmp_p
     assert page_response.status == 200
     assert "Selene mobile" in page_body
     assert page_response.getheader("Content-Security-Policy")
+    requests = [entry for entry in access_log if entry["source"] == "sidecar_http"]
+    assert [entry["path"] for entry in requests] == [
+        "/mobile", "/api/dashboard", "/api/mobile/health",
+        "/api/mobile/health", "/api/mobile/pairing/status",
+    ]
     assert token not in json.dumps(access_log)
+    captured = capfd.readouterr()
+    assert token not in captured.out + captured.err
+    if verbose:
+        assert "GET /mobile" in captured.err
+    else:
+        assert captured.err == ""
     assert blocked_response.status == 403
     assert blocked["status"] == "remote_surface_blocked"
     assert blocked["cocoon_exposed"] is False

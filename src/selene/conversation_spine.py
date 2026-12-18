@@ -8,6 +8,8 @@ from .pragmatic_planner import build_pragmatic_plan
 from .conversation_continuity import resolve_conversation_continuity
 from .current_turn_fact_ledger import build_current_turn_fact_ledger
 from .session_decision_context import build_session_decision_context
+from .semantic_arbitration import build_canonical_meaning_frame
+from .meaning_router import interpret_teaching_situation
 from .registry import truncate
 
 
@@ -240,6 +242,26 @@ def build_conversation_spine(payload: dict[str, Any] | None = None) -> dict[str,
         for item in pragmatic_plan.get("response_obligations") or []
         if isinstance(item, dict)
     ]
+    meaning_frame = (intent.get("meaning_route") or {}).get("canonical_meaning_frame")
+    if not isinstance(meaning_frame, dict):
+        meaning_frame = build_canonical_meaning_frame(interpreted)
+    task_return = payload.get("focused_task_return") or {}
+    returned_context = task_return.get("clarified_context") if task_return.get("action") == "resume" else None
+    situation = interpret_teaching_situation(interpreted, meaning_frame=meaning_frame, clarified=returned_context)
+    if returned_context:
+        situation["source_question_message_id"] = task_return.get("question_message_id")
+        situation["scope"] = "recorded_task_clarification_only"
+    meaning_frame = {**meaning_frame, "conversational_situation": situation}
+    substantial = [item for item in obligations if item.get("required") is not False
+        and item.get("kind") not in {"acknowledgement", "closure"}]
+    correction_focus = meaning_frame.get("correction_focus") or {}
+    situation_context = situation["context"]
+    if len(substantial) == 1 and (correction_focus.get("events") or any(
+            value not in {"", "unspecified"} for value in situation_context.values())):
+        substantial[0]["meaning_context"] = {"correction_focus": correction_focus,
+            "conversational_situation": situation,
+            "attachment": {"basis": "sole_current_response_obligation",
+                "obligation_id": substantial[0].get("id"), "scope": "current_turn_only"}}
     current_turn_fact_ledger = build_current_turn_fact_ledger(
         {
             "session_id": session_id,
@@ -341,6 +363,7 @@ def build_conversation_spine(payload: dict[str, Any] | None = None) -> dict[str,
             "literal_prompt": prompt,
             "interpreted_prompt": interpreted,
             "figurative_interpretation": figurative_interpretation,
+            "canonical_meaning_frame": meaning_frame,
             "literal_and_nonliteral_readings_remain_distinct": True,
             "grounded_prompt": grounded_prompt,
             "intent_class": intent_class,

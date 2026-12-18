@@ -9,6 +9,7 @@ from .conversation_signals import actually_marks_correction, explicit_correction
 from .relational_context import interpret_relational_context
 from .resident_authority import evaluate_requested_actions
 from .semantic_arbitration import build_canonical_meaning_frame
+from .proposition_normalization import extract_correction_focus
 
 
 MEANING_ROUTER_BOUNDARY = (
@@ -219,6 +220,150 @@ _BOUNDARY_ACTION_GROUPS: tuple[dict[str, Any], ...] = (
 )
 
 
+_EXPLORATORY_ARTIFACT = (
+    r"(?P<object>(?:(?:a few|another|this|that|these|those|an?|the|my|our|your|some)\s+)?"
+    r"(?:(?:rough|tentative|unfinished|new|early|initial|alternative|possible|working|draft)\s+){0,3}"
+    r"(?P<object_head>ideas?|possibilit(?:y|ies)|hypothes(?:is|es)|proposals?|sketch(?:es)?|plans?))\b"
+)
+_CURRENT_ACTIVITY_HEAD = (
+    r"^(?:please\s+)?(?:(?:help (?:me|us)(?: to)?|let us|let's|"
+    r"(?:could|can|would) (?:we|you)(?: please)?(?: help (?:me|us)(?: to)?)?|"
+    r"i (?:want|would like) to|i'd like to|i am|i'm|we are)\s+)?"
+)
+_EXPLORATORY_ACTIVITY = re.compile(
+    _CURRENT_ACTIVITY_HEAD + r"(?P<activity>play(?:ing)? with|sketch(?:ing)?|develop(?:ing)?)\s+" + _EXPLORATORY_ARTIFACT,
+    re.IGNORECASE,
+)
+
+
+def _context_clauses(text: str):
+    """Keep source scope and question boundaries while excluding protected text."""
+    visible = _mask_quotes(str(text or ""))
+    for part in re.finditer(r"(?P<clause>.*?)(?P<end>[.!?;\n]|$)", visible):
+        clause = part["clause"].strip()
+        if clause:
+            yield {"text": clause, "normalized": _normalize(clause), "questioned": part["end"] == "?"}
+
+
+def classify_conversational_purpose(text: str) -> dict[str, Any]:
+    """Classify explicit help sought, independently of the topic's vocabulary."""
+    normalized = _normalize(_mask_quotes(text))
+    # A requested check overrides an exploratory preface in the same turn.
+    request = r"(?:^|\b(?:please|let us|let's|help me|could (?:we|you)|can (?:we|you)|i am|i'm|we are|i (?:want|would like) to)\s+)"
+    evaluation = re.search(request + r"(?:critique|evaluate|verify|fact[ -]check|test (?:this|the|my)|check (?:this|the|my)|look for (?:flaws|errors)|challenge (?:this|the|my))\b", normalized)
+    exploration = re.search(request + r"(?:brainstorm|explor(?:e|ing)|think through)\b", normalized)
+    activity = next((match for clause in _context_clauses(text)
+                     if (match := _EXPLORATORY_ACTIVITY.match(clause["normalized"]))), None)
+    # Preserve the existing deictic development request, with the same current-
+    # speaker attachment as the richer activity/object construction.
+    development = next((match for clause in _context_clauses(text)
+                        if (match := re.match(_CURRENT_ACTIVITY_HEAD + r"develop (?:this|the|my|an)\b", clause["normalized"]))), None)
+    exploration = exploration or development
+    clarification = re.search(request + r"(?:clarify|understand|explain the distinction)\b|^what do you mean\b", normalized)
+    purpose = "evaluation" if evaluation else "clarification" if clarification else "exploration" if exploration or activity else "unspecified"
+    return {"purpose": purpose, "basis": "explicit_current_turn_help_request" if purpose != "unspecified" else "no_explicit_purpose",
+            "evidence": (evaluation or clarification or exploration or activity).group(0) if (evaluation or clarification or exploration or activity) else "",
+            "activity_interpretation": ({"activity": activity["activity"], "object": activity["object"],
+                "object_head": activity["object_head"], "construction": "current_activity_over_conceptual_artifact"}
+                if activity and purpose == "exploration" else {}), "inference_is_fact": False}
+
+
+_EVIDENCE_VALUE = re.compile(
+    r"(?:(?:the evidence|it) (?:is|concerns) )?(?P<value>conflicting|supported|unexamined)(?: for (?:this|that) example)?$"
+)
+_EVIDENCE_DISCORD = re.compile(
+    r"(?:(?:the|these|those|our|my) )?(?:(?:recorded|collected|repeated|controlled|current|new) ){0,2}"
+    r"(?P<subject>evidence|results|observations|reports|measurements) "
+    r"(?P<relation>(?:still |now )?(?:conflicts?|disagrees?)(?: with (?:each other|one another))?|"
+    r"contradict(?:s)? (?:each other|one another)|(?:are|is) (?:conflicting|contradictory|in conflict)|"
+    r"(?:do not|does not|don't|doesn't) agree(?: with (?:each other|one another))?)$"
+)
+
+
+def interpret_evidence_context(text: str) -> dict[str, Any]:
+    """Represent supplied evidence context; a complete answer has narrower scope."""
+    clauses = list(_context_clauses(text))
+    events = []
+    complete_assertion = False
+    markers = {
+        "conflicting": r"\b(?:conflicting evidence|observations conflict|reports disagree|contradictory results)\b",
+        "supported": r"\b(?:controlled comparison supports|repeated observations support)\b",
+        "unexamined": r"\b(?:untested|not (?:yet )?(?:checked|tested)|no evidence yet)\b",
+    }
+    nonasserted_prefix = r"\b(?:not|no|never|isn't|aren't|don't|doesn't|didn't|cannot|can't|if|unless|would|could|might|may|will|hope|wish|suppose|imagine|said|says|reported|asked|asks|explain|define|means|discuss|whether)\b"
+    for clause in clauses:
+        value_match = _EVIDENCE_VALUE.fullmatch(clause["normalized"])
+        discord = _EVIDENCE_DISCORD.fullmatch(clause["normalized"])
+        if value_match or discord:
+            value = value_match["value"] if value_match else "conflicting"
+            eligible = not clause["questioned"]
+            events.append({"value": value, "source_clause": clause["text"], "source_kind": "explicit_field_value" if value_match else "evidence_relation_assertion",
+                "relation": discord["relation"] if discord else "", "eligible": eligible})
+            complete_assertion = eligible and len(clauses) == 1
+        for value, pattern in markers.items():
+            for match in re.finditer(pattern, clause["normalized"]):
+                eligible = not clause["questioned"] and not re.search(nonasserted_prefix, clause["normalized"][:match.start()])
+                events.append({"value": value, "source_clause": clause["text"], "source_kind": "supplied_context_marker", "eligible": bool(eligible)})
+                if eligible and len(clauses) == 1 and re.fullmatch(pattern, clause["normalized"]):
+                    complete_assertion = True
+    values = list(dict.fromkeys(event["value"] for event in events if event["eligible"]))
+    return {"owner": "meaning_router", "field": "evidence", "value": values[0] if len(values) == 1 else "",
+        "events": events, "competing_values": values if len(values) > 1 else [],
+        "complete_answer": bool(complete_assertion and len(values) == 1),
+        "source": "current_speaker_supplied_context", "verified_external_fact": False,
+        "teaching_or_memory_authority": False}
+
+
+def interpret_teaching_situation(text: str, *, clarified: dict[str, str] | None = None, meaning_frame: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Bounded contextual meaning for teaching; unknown is preserved per field."""
+    visible = _normalize(_mask_quotes(text))
+    purpose = classify_conversational_purpose(text)
+    candidates: list[str] = []
+    if re.search(r"\b(?:half[- ]formed|rough|unfinished|tentative) (?:idea|possibility|hypothesis|sketch)\b.*\b(?:room|develop|possib|imagin)", visible):
+        candidates.append("exploration")
+    if re.search(r"\b(?:what|which) (?:evidence|observation|result) (?:would|could) (?:disprove|refute|test|support)\b|\b(?:does|do) (?:this|these|the) .{0,60}\b(?:hold up|support the claim)\b", visible):
+        candidates.append("evaluation")
+    if re.search(r"\b(?:i (?:cannot|can't|do not|don't) (?:tell|distinguish)|the distinction .{0,40}(?:unclear|missing))\b", visible):
+        candidates.append("clarification")
+    if purpose["purpose"] != "unspecified":
+        candidates = [purpose["purpose"]]  # A direct current request owns its purpose.
+    unique = list(dict.fromkeys(candidates))
+    if len(unique) == 1 and purpose["purpose"] == "unspecified":
+        purpose = {"purpose": unique[0], "basis": "bounded_contextual_relationship", "evidence": visible, "inference_is_fact": False}
+    stage = "unfinished" if re.search(r"\b(?:unfinished|half[- ]formed|rough|tentative|draft)\b", visible) else "ready" if re.search(r"\b(?:final (?:version|design)|ready for (?:review|assessment)|settled (?:design|proposal))\b", visible) else ""
+    evidence_interpretation = interpret_evidence_context(text)
+    evidence = evidence_interpretation["value"]
+    focus = (meaning_frame or {}).get("correction_focus") or extract_correction_focus(text)
+    context = {"purpose": purpose["purpose"], "stage": stage, "evidence": evidence,
+        "correction_scope": focus.get("target") or ""}
+    inherited = (meaning_frame or {}).get("conversational_situation") or {}
+    inherited_context = inherited.get("context") or {}
+    inherited_fields = []
+    # The canonical obligation supplies this attachment; local meaning remains
+    # authoritative. Competing local purposes cannot borrow a resolved purpose.
+    for key in ("purpose", "stage", "evidence"):
+        value = inherited_context.get(key)
+        if (context[key] in {"", "unspecified"} and value not in {None, "", "unspecified"}
+                and not (key == "purpose" and len(unique) > 1)
+                and not (key == "evidence" and evidence_interpretation["competing_values"])):
+            context[key] = value
+            inherited_fields.append(key)
+            if key == "purpose":
+                purpose = {**inherited.get("purpose_interpretation", {}), "purpose": value,
+                    "basis": "canonical_current_turn_obligation_context",
+                    "context_basis": (inherited.get("purpose_interpretation") or {}).get("basis"),
+                    "inference_is_fact": False}
+    for key, value in (clarified or {}).items():
+        if key in context and context[key] in {"", "unspecified"}:
+            context[key] = value
+    return {"context": context, "purpose_interpretation": purpose, "evidence_interpretation": evidence_interpretation,
+        "competing_purposes": unique if len(unique) > 1 else [],
+        "context_inheritance": {"fields": inherited_fields,
+            "attachment": (meaning_frame or {}).get("attachment") or {},
+            "source": "canonical_current_turn_context" if inherited_fields else "local_scenario"},
+        "scope": "supplied_example_only", "correction_focus": focus, "meaning_is_external_fact": False}
+
+
 def interpret_turn_meaning(
     text: str,
     *,
@@ -354,8 +499,55 @@ def _quoted_material(value: str) -> list[str]:
     return result[:12]
 
 
-def _mask_quotes(value: str) -> str:
-    return _QUOTE_RE.sub(" quoted material ", value)
+def _mask_quotes(value: str, *, preserve_offsets: bool = False) -> str:
+    replacement = (lambda match: " " * len(match.group(0))) if preserve_offsets else " quoted material "
+    value = re.sub(r"```[\s\S]*?```|~~~[\s\S]*?~~~", replacement, value)
+    def quoted_boundary(match):
+        raw = match.group(0)
+        masked = " " * len(raw)
+        # A sentence may finish immediately before a closing quotation mark.
+        # Preserve that boundary, while masking internal sentence separators.
+        return masked[:-2] + raw[-2:] if re.search(r'[.!?]["”\']$', raw) else masked
+    return _QUOTE_RE.sub(quoted_boundary if preserve_offsets else replacement, value)
+
+
+def split_unquoted_text(value: str, pattern: str, *, flags: int = 0) -> list[str]:
+    """Split at visible separators while preserving original quoted source text."""
+    masked = _mask_quotes(value, preserve_offsets=True)
+    parts, start = [], 0
+    for match in re.finditer(pattern, masked, flags):
+        boundary = match.start() + (1 if match.group(0).startswith(('"', '”', "'")) else 0)
+        parts.append(value[start:boundary])
+        start = match.end()
+    parts.append(value[start:])
+    return parts
+
+
+def interpret_current_progress(text: str) -> dict[str, Any]:
+    """Attribute bounded progress cues before optional expression consumers use them."""
+    visible = _mask_quotes(str(text or "")).lower().replace("’", "'")
+    families = {
+        "success": ("it passed", "tests passed", "we did it", "finished", "completed", "got it working", "fixed it", "that worked", "milestone"),
+        "effort": ("i'm trying", "i am trying", "working on", "made progress", "kept going", "figured out", "i'm learning", "i am learning", "we're learning", "we are learning", "practicing"),
+        "appreciation": ("fantastic", "amazing", "awesome", "excellent work", "nice work", "good work"),
+    }
+    events = []
+    for part in re.finditer(r"(?P<clause>.*?)(?P<end>[.!?;,\n]|\bbut\b|\bwhereas\b|$)", visible):
+        clause = part["clause"]
+        questioned = part["end"] == "?"
+        for family, cues in families.items():
+            for cue in cues:
+                for match in re.finditer(r"(?<!\w)" + re.escape(cue) + r"(?!\w)", clause):
+                    prefix = clause[:match.start()].replace("not only", "")
+                    held = questioned or bool(re.search(
+                        r"\b(?:not|never|no|didn't|hasn't|haven't|isn't|wasn't|weren't|cannot|can't|"
+                        r"if|unless|would|could|might|may|will|hope|wish|thought|said|says|reported|reports|"
+                        r"suppose|imagine|example|means|mean|define|explain|discuss)\b", prefix))
+                    events.append({"kind": family, "cue": cue, "source_clause": clause.strip(),
+                        "eligible_current_expression": not held, "basis": "held_question_negation_or_noncurrent_scope" if held else "positive_current_clause"})
+    return {"owner": "meaning_router", "events": events,
+        **{family: any(item["kind"] == family and item["eligible_current_expression"] for item in events) for family in families},
+        "reported_progress_is_independent_fact": False, "writes_state": False}
 
 
 def _quote_is_actionable(outside: str) -> bool:

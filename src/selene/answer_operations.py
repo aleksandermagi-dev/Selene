@@ -184,7 +184,8 @@ def build_answer_operation_packet(payload: dict[str, Any] | None = None) -> dict
         # turn an unaffected callback, acknowledgement, or social answer into
         # a false completion defect. Later cultivation phases may type those
         # acts at their own owners.
-        if operation == "direct_answer" and result.get("status") != "completed":
+        if (operation == "direct_answer" and result.get("status") != "completed"
+                and result.get("reason") != "reviewed_material_context_missing"):
             continue
         results.append(result)
 
@@ -470,6 +471,16 @@ def _execute_operation(
                 else "pragmatic continuity and the social-language owner must visibly realize this ending"
             ),
         )
+    for owner in payload.get("visible_conversation_owners") or []:
+        if (owner.get("kind") == "reviewed_material_question"
+                and str(obligation.get("id") or "") in owner.get("obligation_ids", [])
+                and (owner.get("question_decision") or {}).get("question_required") is True):
+            result = _missing_result(obligation, operation,
+                missing_input=str(owner["resume_context"]["missing_field"]),
+                reason="reviewed_material_context_missing", source="visible_conversation_owner:reviewed_material_question")
+            return {**result, "source_refs": owner["source_refs"], "question_decision": owner["question_decision"],
+                "hold_expression": owner["text"] if owner.get("selected_for_question") else "",
+                "resume_context": owner["resume_context"], "question_deferred_to_later_turn": not owner.get("selected_for_question")}
     # A visible session decision has already consumed the speaker's options,
     # priorities, and updates. Prefer that exact current-session owner result
     # over a second generic exploratory pass over compressed wording.
@@ -488,6 +499,7 @@ def _execute_operation(
         if decision_result:
             return decision_result
     priority_visible_kinds = {
+        "reviewed_taught_inquiry",
         "answer_development",
         "constraint_refinement",
         "priority_follow_up",
@@ -1248,6 +1260,7 @@ def _visible_conversation_owner_result(
             str(value) for value in item.get("supported_operations") or []
         }
         and str(item.get("text") or "").strip()
+        and (not item.get("obligation_ids") or str(obligation.get("id") or "") in item["obligation_ids"])
     ]
     if not owners:
         return {}
@@ -1339,7 +1352,7 @@ def _visible_conversation_owner_result(
         answer_kind=f"visible_conversation_owner_{operation}",
         source_kind="current_session_observation",
         source_refs=_texts(owner.get("source_refs")),
-        certainty="current_session_supported",
+        certainty=str(owner.get("certainty") or "current_session_supported"),
         scope="current_dialogue_obligation",
     )
     packet["units"] = [
@@ -1546,6 +1559,12 @@ def _attach_current_turn_input_receipt(
         "facts_are_independently_verified": False,
     }
     updated = {**result, "current_turn_input_receipt": receipt}
+    if (result.get("source_result") == "visible_conversation_owner:reviewed_material_question"
+            and (result.get("question_decision") or {}).get("question_required") is True):
+        # The comparison owner has distinguished an absent material condition
+        # from supplied observations. Generic operation-field heuristics cannot
+        # replace that scoped question with a missing-owner-output diagnosis.
+        return {**updated, "missing_input_accounts_for_current_turn": True}
     if str(result.get("status") or "") != "missing_input" or not supplied_names:
         return updated
 

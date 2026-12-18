@@ -422,13 +422,20 @@ class SeleneHandler(BaseHTTPRequestHandler):
         # BaseHTTPRequestHandler normally logs the complete request target,
         # including query strings. Mobile pairing credentials arrive once in
         # that query, so record only the path and never forward raw arguments.
+        method = str(getattr(self, "command", "") or "")
+        path = urlparse(str(getattr(self, "path", "") or "")).path
+        client_scope = "local" if self._is_local_client() else "nonlocal"
         write_stabilization_debug_log(
             "sidecar_http",
             "request",
-            method=str(getattr(self, "command", "") or ""),
-            path=urlparse(str(getattr(self, "path", "") or "")).path,
-            client_scope="local" if self._is_local_client() else "nonlocal",
+            method=method,
+            path=path,
+            client_scope=client_scope,
         )
+        if os.environ.get("SELENE_VERBOSE"):
+            # Error messages can also contain the original request line.
+            # Keep stderr useful without passing either raw format or args.
+            super().log_message("%s %s (%s)", method, path, client_scope)
 
     def _send(self, status: int, body: bytes, content_type: str = "application/json") -> None:
         self.send_response(status)
@@ -585,7 +592,13 @@ class SeleneHandler(BaseHTTPRequestHandler):
             return
         if self._deny_non_mobile_remote_request(parsed.path):
             return
-        if parsed.path == "/health":
+        if parsed.path in {"/api/classroom/status", "/api/classroom/sessions", "/api/classroom/session"}:
+            route_key = "classroom.session.get" if parsed.path.endswith("/session") else "classroom.status"
+            try:
+                self._send(*json_bytes(route_request(conn, route_key, qs)["result"]))
+            except (ValueError, TypeError) as exc:
+                self._send(*json_bytes({"error": str(exc)}, 400))
+        elif parsed.path == "/health":
             if not startup_snapshot().get("first_health_ms"):
                 mark_startup_phase("first_health", first_health_ms=round((time.perf_counter() - STARTUP_STARTED_AT) * 1000, 1))
             self._send(*json_bytes(health_payload()))
@@ -1152,7 +1165,26 @@ class SeleneHandler(BaseHTTPRequestHandler):
             body = json.loads(raw)
         except json.JSONDecodeError:
             body = {}
-        if request_path == "/shutdown":
+        if request_path.startswith("/api/classroom/"):
+            if not isinstance(body, dict):
+                self._send(*json_bytes({"error": "A classroom request must be an object"}, 400))
+                return
+            classroom_routes = {"/api/classroom/start": "classroom.session.start", "/api/classroom/update": "classroom.session.update",
+                "/api/classroom/send": "classroom.session.send", "/api/classroom/review": "classroom.lesson.prepare",
+                "/api/classroom/approve": "classroom.lesson.approve", "/api/classroom/study": "classroom.study.start"}
+            classroom_routes["/api/classroom/reopen"] = "classroom.lesson.reopen"
+            classroom_routes["/api/classroom/preview-chat"] = "classroom.chat.preview"
+            classroom_routes["/api/classroom/from-chat"] = "classroom.chat.open"
+            classroom_routes["/api/classroom/from-study"] = "classroom.study.open"
+            classroom_routes["/api/classroom/study-answer"] = "classroom.study.answer"
+            if request_path not in classroom_routes:
+                self._send(*json_bytes({"error": "not found"}, 404))
+                return
+            try:
+                self._send(*json_bytes(route_request(self.server.conn, classroom_routes[request_path], body)["result"]))
+            except (ValueError, TypeError) as exc:
+                self._send(*json_bytes({"error": str(exc)}, 400))
+        elif request_path == "/shutdown":
             write_ceremony_debug_log("sidecar", "shutdown_route_called")
             self.server.sms_stop_event.set()
             self.server.email_stop_event.set()
@@ -2538,10 +2570,6 @@ class SeleneHandler(BaseHTTPRequestHandler):
             self._send(*json_bytes(backfill_evidence_embeddings(self.server.conn, limit=limit)))
         else:
             self._send(*json_bytes({"error": "not found"}, 404))
-
-    def log_message(self, fmt: str, *args: object) -> None:
-        if os.environ.get("SELENE_VERBOSE"):
-            super().log_message(fmt, *args)
 
 
 class SeleneServer(ThreadingHTTPServer):

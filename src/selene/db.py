@@ -2515,6 +2515,58 @@ CREATE TABLE IF NOT EXISTS email_messaging_events (
 CREATE INDEX IF NOT EXISTS idx_email_messaging_events_contact ON email_messaging_events(contact_id, direction, created_at);
 CREATE INDEX IF NOT EXISTS idx_email_messaging_events_ack ON email_messaging_events(contact_id, acknowledged, direction);
 
+CREATE TABLE IF NOT EXISTS selene_classroom_sessions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'active',
+  classification TEXT NOT NULL DEFAULT 'unclear',
+  chat_session_id INTEGER NOT NULL UNIQUE,
+  concept_id INTEGER,
+  study_session_id INTEGER,
+  lesson_json TEXT NOT NULL DEFAULT '{}',
+  evidence_json TEXT NOT NULL DEFAULT '{}',
+  turn_action TEXT NOT NULL DEFAULT 'discuss',
+  practice_enabled INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (chat_session_id) REFERENCES selene_chat_sessions(id),
+  FOREIGN KEY (concept_id) REFERENCES selene_comprehension_concepts(id),
+  FOREIGN KEY (study_session_id) REFERENCES selene_study_sessions(id)
+);
+
+CREATE TABLE IF NOT EXISTS selene_classroom_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  classroom_id INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (classroom_id) REFERENCES selene_classroom_sessions(id)
+);
+
+CREATE TABLE IF NOT EXISTS selene_classroom_chat_links (
+  classroom_id INTEGER PRIMARY KEY,
+  source_session_id INTEGER NOT NULL,
+  selection_fingerprint TEXT NOT NULL,
+  source_snapshot_json TEXT NOT NULL,
+  UNIQUE(source_session_id, selection_fingerprint),
+  FOREIGN KEY (classroom_id) REFERENCES selene_classroom_sessions(id),
+  FOREIGN KEY (source_session_id) REFERENCES selene_chat_sessions(id)
+);
+
+CREATE TABLE IF NOT EXISTS selene_classroom_study_links (
+  classroom_id INTEGER PRIMARY KEY,
+  question_id INTEGER NOT NULL UNIQUE,
+  question_fingerprint TEXT NOT NULL,
+  source_snapshot_json TEXT NOT NULL,
+  returned_answer_message_id INTEGER,
+  teaching_candidate_id INTEGER,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (classroom_id) REFERENCES selene_classroom_sessions(id),
+  FOREIGN KEY (question_id) REFERENCES selene_study_questions(id),
+  FOREIGN KEY (returned_answer_message_id) REFERENCES selene_chat_messages(id),
+  FOREIGN KEY (teaching_candidate_id) REFERENCES selene_comprehension_concepts(id)
+);
+
 CREATE TABLE IF NOT EXISTS email_messaging_state (
   contact_id TEXT PRIMARY KEY,
   chat_session_id INTEGER,

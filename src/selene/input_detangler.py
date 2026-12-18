@@ -186,6 +186,8 @@ def _repair_segment(
 
 def build_input_clarification(
     interpretation: dict[str, Any] | None,
+    *,
+    resolved_reference: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build one ordinary clarification when an unresolved token changes meaning.
 
@@ -199,7 +201,12 @@ def build_input_clarification(
         for item in interpretation.get("ambiguities") or []
         if isinstance(item, dict) and str(item.get("token") or "").strip()
     ]
-    if not ambiguities or interpretation.get("ask_if_materially_ambiguous") is not True:
+    reference = resolved_reference if isinstance(resolved_reference, dict) else {}
+    reference_ambiguity = reference.get("ask_if_materially_ambiguous") is True
+    if not ambiguities and reference_ambiguity:
+        ambiguities = [{"token": reference.get("token"),
+                        "alternatives": reference.get("candidates") if reference.get("ordered_options_available") else []}]
+    if not ambiguities or (interpretation.get("ask_if_materially_ambiguous") is not True and not reference_ambiguity):
         return {
             "status": "input_clarification_not_needed",
             "required": False,
@@ -232,6 +239,7 @@ def build_input_clarification(
         "required": True,
         "response_seed": question,
         "unresolved_token": token,
+        "clarification_basis": "session_reference" if reference_ambiguity else "input_meaning",
         "alternatives": alternatives,
         "single_question_only": True,
         "ordinary_conversation_not_teaching": True,

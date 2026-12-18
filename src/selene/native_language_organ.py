@@ -1632,7 +1632,9 @@ def _discourse_plan(prompt: str, meaning: dict[str, Any], payload: dict[str, Any
     supported_discourse = build_supported_discourse_plan(
         {
             "supported_content_units": (
-                (meaning.get("knowledge_language_growth") or {}).get("content_units")
+                semantic_units_for_formation((meaning.get("epistemic_composition") or {}).get("supported_semantics"))
+                if (meaning.get("whole_answer_composition") or {}).get("supported_semantics_used") is True
+                else (meaning.get("knowledge_language_growth") or {}).get("content_units")
                 if isinstance(meaning.get("knowledge_language_growth"), dict)
                 else []
             ),
@@ -1669,6 +1671,7 @@ def _discourse_plan(prompt: str, meaning: dict[str, Any], payload: dict[str, Any
             ],
             "next_steps": _visible_support_items([reasoning_support.get("selected_next_step")]),
             "answer_support": meaning.get("answer_support") or {},
+            "whole_answer_composition": meaning.get("whole_answer_composition") or {},
             "correction_refinement": dialogue.get("correction_refinement") or {},
             "source_refs": [
                 *[str(item) for item in meaning.get("source_refs") or []],

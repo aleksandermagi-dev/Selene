@@ -355,6 +355,7 @@ def send_selene_chat(conn: sqlite3.Connection, payload: dict[str, Any] | None = 
         query=understanding_text,
         diagnostic_only=qa_probe,
         current_speaker_envelope=speaker_envelope,
+        session_scope_only=source_mode == "selene_classroom_teaching",
     )
     prior_dialogue_workspace = dialogue_workspace_status(conn, session_id)
     conversation_context = _active_conversation_context(
@@ -381,6 +382,11 @@ def send_selene_chat(conn: sqlite3.Connection, payload: dict[str, Any] | None = 
         str(figurative_interpretation.get("interpreted_text") or understanding_text),
         2400,
     )
+    from .classroom import resume_reviewed_classroom_question
+    focused_task_state = (resume_reviewed_classroom_question(conn, session_id, text, speaker_envelope)
+        if source_mode != "selene_classroom_teaching" else {})
+    if focused_task_state.get("action") == "resume":
+        meaning_text = str(focused_task_state["scenario"])
     relational_context = interpret_relational_context(
         meaning_text,
         speaker_context=speaker_envelope,
@@ -446,6 +452,19 @@ def send_selene_chat(conn: sqlite3.Connection, payload: dict[str, Any] | None = 
         contextual_follow_up,
     )
     intent_decision["relational_context"] = relational_context
+    from .classroom import classroom_handoff, reviewed_classroom_practice, classroom_study_context_packets
+    classroom_context_packets = classroom_study_context_packets(conn, session_id) if source_mode == "selene_classroom_teaching" else []
+    classroom_practice = (
+        reviewed_classroom_practice(conn, meaning_text, speaker_envelope,
+            hard_boundary=bool(hard_blockers) or input_clarification_required,
+            meaning_frame=(intent_decision.get("meaning_route") or {}).get("canonical_meaning_frame"))
+        if source_mode != "selene_classroom_teaching" else {}
+    )
+    classroom_turn = (
+        classroom_handoff(conn, session_id, meaning_text, teacher_text=text)
+        if source_mode == "selene_classroom_teaching" and not hard_blockers and not input_clarification_required
+        else {}
+    )
     conversational_teaching_plan = plan_conversational_teaching_turn(
         conn,
         {
@@ -454,8 +473,18 @@ def send_selene_chat(conn: sqlite3.Connection, payload: dict[str, Any] | None = 
             "speaker_envelope": speaker_envelope,
             "diagnostic_only": qa_probe,
             "hard_boundary": bool(hard_blockers),
+            "focused_task_response_owned": focused_task_state.get("action") in {"resume", "defer", "dismiss"},
         },
     )
+    if source_mode == "selene_classroom_teaching":
+        # A classroom uses the full visible review lifecycle, never the
+        # lightweight factual-teaching shortcut's automatic item approval.
+        conversational_teaching_plan = {
+            **conversational_teaching_plan, "action": "classroom_understanding",
+            "explicit_activation": bool(classroom_turn), "teaching_claim": "",
+            "response_seed": classroom_turn.get("response_seed") or "",
+            "reason": "explicit_classroom_context_with_separate_durable_review",
+        }
     if input_clarification_required:
         conversational_teaching_plan = {
             **conversational_teaching_plan,
@@ -492,7 +521,7 @@ def send_selene_chat(conn: sqlite3.Connection, payload: dict[str, Any] | None = 
         session_id=session_id,
         source_class=source_class,
         input_channel=input_channel,
-        hard=bool(hard_blockers) or input_clarification_required,
+        hard=bool(hard_blockers) or input_clarification_required or source_mode == "selene_classroom_teaching",
         transfer_complete=transfer_complete,
         diagnostic_only=qa_probe,
     )
@@ -531,8 +560,47 @@ def send_selene_chat(conn: sqlite3.Connection, payload: dict[str, Any] | None = 
             "dialogue_workspace": prepared_dialogue_workspace,
             "contextual_follow_up": contextual_follow_up,
             "conversation_events": chat_continuity.get("current_session_events") or [],
+            "focused_task_return": focused_task_state,
         }
     )
+    substantive_obligations = [item for item in conversation_spine.get("open_obligations") or []
+        if item.get("required") is not False and item.get("kind") not in {"acknowledgement", "closure"}]
+    sole_reference_request = len(substantive_obligations) == 1 or (
+        not substantive_obligations and intent_decision.get("intent") == "memory_candidate")
+    current_reference = (prepared_dialogue_workspace.get("pragmatics") or {}).get("resolved_reference") or {}
+    if (not input_clarification_required and not hard_blockers
+            and source_mode != "selene_classroom_teaching" and sole_reference_request
+            and current_reference.get("resolution_reason") == "ordinal_has_no_available_member"):
+        reference_clarification = build_input_clarification(
+            {}, resolved_reference=current_reference)
+        if reference_clarification.get("required") is True:
+            input_clarification = reference_clarification
+            input_clarification_required = True
+            # The earlier plan has no effects until finalization. Replace it
+            # before a referent-dependent request could become a memory action.
+            memory_action_plan = _plan_conversational_memory_action(
+                conn, text, session_id=session_id, source_class=source_class,
+                input_channel=input_channel, hard=True, transfer_complete=transfer_complete,
+                diagnostic_only=qa_probe)
+    if (not input_clarification_required and not hard_blockers
+            and source_mode != "selene_classroom_teaching" and len(substantive_obligations) == 1
+            and str(substantive_obligations[0].get("source_text") or "").strip() == meaning_text.strip()):
+        obligation = substantive_obligations[0]
+        taught_question = reviewed_classroom_practice(conn, str(obligation.get("source_text") or ""),
+            speaker_envelope, meaning_frame=obligation.get("meaning_context"), include_question=True)
+        if taught_question.get("kind") == "material_question":
+            classroom_practice = taught_question
+            input_clarification = {"required": True, "status": "reviewed_material_question_ready",
+                "response_seed": taught_question["text"], "unresolved_token": taught_question["resume_context"]["missing_field"],
+                "clarification_basis": "reviewed_consequence_comparison", "single_question_only": True,
+                "question_decision": taught_question["question_decision"], "source_refs": taught_question["source_refs"],
+                "resume_context": {**taught_question["resume_context"], "obligation_id": str(obligation.get("id") or "")},
+                "ordinary_conversation_not_teaching": True, "memory_retrieval_eligible": False}
+            input_clarification_required = True
+            memory_action_plan = _plan_conversational_memory_action(
+                conn, text, session_id=session_id, source_class=source_class,
+                input_channel=input_channel, hard=True, transfer_complete=transfer_complete,
+                diagnostic_only=qa_probe)
     memory_retrieval = retrieve_memory(
         conn,
         {
@@ -580,7 +648,7 @@ def send_selene_chat(conn: sqlite3.Connection, payload: dict[str, Any] | None = 
             "conversation_spine": conversation_spine,
             "memory_context": memory_retrieval,
             "memory_metacognition": memory_metacognition,
-            "source_packets": payload.get("source_packets") or [],
+            "source_packets": [*(payload.get("source_packets") or []), *classroom_context_packets],
         }
     )
     conversation_spine = attach_dual_horizon_to_spine(
@@ -1006,7 +1074,7 @@ def send_selene_chat(conn: sqlite3.Connection, payload: dict[str, Any] | None = 
             "memory_context": memory_retrieval,
             "memory_metacognition": memory_metacognition,
             "comprehension_context": comprehension,
-            "source_packets": payload.get("source_packets") or [],
+            "source_packets": [*(payload.get("source_packets") or []), *classroom_context_packets],
         }
     )
     conversation_spine = attach_dual_horizon_to_spine(
@@ -1246,6 +1314,26 @@ def send_selene_chat(conn: sqlite3.Connection, payload: dict[str, Any] | None = 
         # Attributed packets own source claims and disagreement wording. A
         # parallel exploratory paraphrase may not precede or duplicate them.
         exploratory_reasoning_content_seed = ""
+    # Apply reviewed methods to canonical obligations, never a whole mixed turn.
+    # Otherwise a later evaluation cue can capture an earlier exploration.
+    classroom_method_owners = []
+    if source_mode != "selene_classroom_teaching" and not hard_blockers and not input_clarification_required:
+        for obligation in (conversation_spine.get("open_obligations") or [])[:24]:
+            source_text = str(obligation.get("source_text") or "")
+            method = reviewed_classroom_practice(conn, source_text, speaker_envelope,
+                meaning_frame=obligation.get("meaning_context"), include_question=True)
+            if method:
+                classroom_method_owners.append({**method, "kind": "reviewed_material_question" if method.get("kind") == "material_question" else "reviewed_taught_inquiry",
+                    "obligation_ids": [str(obligation.get("id") or "")]})
+    scoped_material_questions = [item for item in classroom_method_owners if item.get("kind") == "reviewed_material_question"]
+    for index, question in enumerate(scoped_material_questions):
+        question["selected_for_question"] = index == 0
+    substantial = [item for item in conversation_spine.get("open_obligations") or []
+        if item.get("kind") not in {"acknowledgement", "closure"}]
+    if len(substantial) > 1:
+        classroom_practice = {}  # No whole-turn optional contribution duplicates scoped work.
+    elif classroom_method_owners:
+        classroom_practice = classroom_method_owners[0]
     answer_operations = build_answer_operation_packet(
         {
             "conversation_spine": conversation_spine,
@@ -1274,6 +1362,7 @@ def send_selene_chat(conn: sqlite3.Connection, payload: dict[str, Any] | None = 
                 "source_refs": ["conversation_spine:current_session_summary"],
             },
             "visible_conversation_owners": [
+                *classroom_method_owners,
                 *(
                     [
                         {
@@ -1460,6 +1549,7 @@ def send_selene_chat(conn: sqlite3.Connection, payload: dict[str, Any] | None = 
     )
     learning_gap_owner_eligibility = build_learning_gap_owner_eligibility(
         current_turn_response=initial_visible_speech_seed,
+        answer_operations=answer_operations,
         active_session_owner={
             "available": bool(
                 contextual_reply
@@ -1502,11 +1592,14 @@ def send_selene_chat(conn: sqlite3.Connection, payload: dict[str, Any] | None = 
         clarification_owner={
             "available": bool(
                 input_clarification_required
+                or bool(scoped_material_questions)
                 or figurative_interpretation.get("clarification_required") is True
             ),
             "status": (
                 "input_clarification_required"
                 if input_clarification_required
+                else "scoped_material_question_pending"
+                if scoped_material_questions
                 else "figurative_clarification_required"
                 if figurative_interpretation.get("clarification_required") is True
                 else "clarification_not_required"
@@ -1598,6 +1691,18 @@ def send_selene_chat(conn: sqlite3.Connection, payload: dict[str, Any] | None = 
         and item.get("executable_in_chat") is True
         and str((item.get("obligation") or {}).get("id") or "")
     ]
+    for result in answer_operations.get("results") or []:
+        if (result.get("status") == "completed"
+                and result.get("source_result") == "visible_conversation_owner:reviewed_taught_inquiry"):
+            visible_speech_candidates.append({
+                "source_id": result["expression_source_id"],
+                "source_class": "reasoning_answer",
+                "text": result["expression_seed"],
+                "supported_semantics": result.get("supported_semantics") or {},
+                "source_refs": result.get("source_refs") or [],
+                "obligation_ids": [result["obligation_id"]],
+                "typed_operation_results": [result],
+            })
     for candidate in visible_speech_candidates:
         operation_ids = [
             str(item.get("obligation_id") or "")
@@ -1606,6 +1711,8 @@ def send_selene_chat(conn: sqlite3.Connection, payload: dict[str, Any] | None = 
             and item.get("status") == "completed"
             and str(item.get("expression_source_id") or "")
             == str(candidate.get("source_id") or "")
+            and (not candidate.get("obligation_ids")
+                or str(item.get("obligation_id") or "") in candidate["obligation_ids"])
             and str(item.get("obligation_id") or "")
         ]
         if operation_ids:
@@ -1741,6 +1848,15 @@ def send_selene_chat(conn: sqlite3.Connection, payload: dict[str, Any] | None = 
             clarification_candidates,
             conversation_spine=conversation_spine,
         )
+    elif classroom_turn and not hard_blockers:
+        # Reflect/apply is an explicit classroom operation over its stored
+        # working lesson. Its result is not a factual answer to the scenario's
+        # subject, and generic answer completion must not invent that obligation.
+        visible_speech_seed = {
+            **visible_speech_seed, "content_seed": classroom_turn["response_seed"],
+            "selected_source_id": "conversational_teaching", "selected_source_class": "conversation",
+            "classroom_scoped_operation": True,
+        }
     precompletion_formation_candidates = _formation_braid_candidates(
         visible_speech_candidates,
         answer_engine_support=answer_engine_support,
@@ -1794,7 +1910,13 @@ def send_selene_chat(conn: sqlite3.Connection, payload: dict[str, Any] | None = 
             "answer_operations": answer_operations,
         }
     )
-    if (
+    if classroom_turn and visible_speech_seed.get("classroom_scoped_operation") is True:
+        answer_completion = {
+            **answer_completion, "status": "classroom_operation_completed_by_comprehension",
+            "attempted": False, "accepted": False, "content_seed": content_seed,
+            "classroom_scoped_operation": True,
+        }
+    elif (
         intent_decision.get("social_turn") is True
         and intent_decision.get("content_response_requested") is not True
     ):
@@ -1878,6 +2000,7 @@ def send_selene_chat(conn: sqlite3.Connection, payload: dict[str, Any] | None = 
             "response_obligations": (
                 []
                 if answer_completion.get("complete_social_turn_remains_with_conversation") is True
+                or answer_completion.get("classroom_scoped_operation") is True
                 else conversation_spine.get("open_obligations") or []
             ),
             "answer_completion": answer_completion,
@@ -2012,6 +2135,9 @@ def send_selene_chat(conn: sqlite3.Connection, payload: dict[str, Any] | None = 
             "recent_assistant_texts": conversation_context.get("recent_assistant_texts")
             or [],
             "upstream_candidates": [
+                *([classroom_practice] if classroom_practice and not any(
+                    item.get("source_result") == "visible_conversation_owner:reviewed_taught_inquiry"
+                    for item in answer_operations.get("results") or []) else []),
                 *(payload.get("contribution_candidates") or []),
                 *association_contribution_candidates,
             ],
@@ -2803,8 +2929,12 @@ def send_selene_chat(conn: sqlite3.Connection, payload: dict[str, Any] | None = 
         {
             "status": "awaiting_input_clarification",
             "question_kind": "input_clarification",
-            "question": str(input_clarification.get("response_seed") or ""),
+            "question": str((input_clarification.get("question_decision") or {}).get("question")
+                or input_clarification.get("response_seed") or ""),
             "unresolved_token": str(input_clarification.get("unresolved_token") or ""),
+            "clarification_basis": input_clarification.get("clarification_basis") or "input_meaning",
+            "source_refs": input_clarification.get("source_refs") or [],
+            "resume_context": input_clarification.get("resume_context") or {},
             "session_scoped": True,
             "ordinary_conversation_is_teaching": False,
             "user_input_remains_user_authored": True,
@@ -2824,6 +2954,16 @@ def send_selene_chat(conn: sqlite3.Connection, payload: dict[str, Any] | None = 
         candidate_text,
         explicit_handoff=explicit_question_handoff,
     )
+    if scoped_material_questions:
+        selected_question = scoped_material_questions[0]
+        assistant_question_handoff = build_assistant_question_handoff(candidate_text, explicit_handoff={
+            "question_kind": "input_clarification", "clarification_basis": "reviewed_consequence_comparison",
+            "question": selected_question["question_decision"]["question"],
+            "resume_context": {**selected_question["resume_context"], "obligation_id": selected_question["obligation_ids"][0]},
+            "source_refs": selected_question["source_refs"]})
+        focused_task_state = {**assistant_question_handoff["resume_context"], "state": "open", "remaining_turns": 8}
+    if input_clarification.get("clarification_basis") == "reviewed_consequence_comparison":
+        focused_task_state = {**input_clarification["resume_context"], "state": "open", "remaining_turns": 8}
     memory_action = _apply_conversational_memory_plan(conn, memory_action_plan, commit=False)
     memory_candidate_suggestion = _memory_candidate_suggestion(
         text,
@@ -2905,12 +3045,20 @@ def send_selene_chat(conn: sqlite3.Connection, payload: dict[str, Any] | None = 
             "diagnostic_context": diagnostic_context,
         },
     )
+    if classroom_turn.get("clarification"):
+        # Meaning is formed before persistence; bind the answer's real ID only
+        # after this turn's user message exists, never to an earlier message.
+        classroom_turn["clarification"]["answer_message_id"] = user_message_id
+        classroom_turn["source_refs"].append(f"selene_chat_message:{user_message_id}")
     assistant_payload = {
+        "classroom_handoff": classroom_turn,
+        "classroom_practice": classroom_practice,
         "diagnostic_context": diagnostic_context,
         "speaker_envelope": speaker_envelope,
         "conversational_teaching": conversational_teaching,
         "learning_gap_invitation": learning_gap_invitation,
         "assistant_question_handoff": assistant_question_handoff,
+        "focused_task_state": focused_task_state,
         "input_interpretation": input_interpretation,
         "input_clarification": input_clarification,
         "figurative_interpretation": figurative_interpretation,
@@ -3041,6 +3189,8 @@ def send_selene_chat(conn: sqlite3.Connection, payload: dict[str, Any] | None = 
             "session_id": session_id,
             "user_message_id": user_message_id,
             "assistant_message_id": assistant_message_id,
+            "classroom_handoff": classroom_turn,
+            "classroom_practice": classroom_practice,
             "activation_event_id": event_id,
             "candidate_text": candidate_text,
             "diagnostic_context": diagnostic_context,
@@ -3049,6 +3199,7 @@ def send_selene_chat(conn: sqlite3.Connection, payload: dict[str, Any] | None = 
             "conversational_teaching": conversational_teaching,
             "learning_gap_invitation": learning_gap_invitation,
             "assistant_question_handoff": assistant_question_handoff,
+            "focused_task_state": focused_task_state,
             "input_channel": input_channel,
             "delivery_constraint": delivery_constraint,
             "input_interpretation": input_interpretation,
@@ -3243,6 +3394,7 @@ def list_selene_chat_sessions(conn: sqlite3.Connection, limit: int = 25) -> dict
         """
         SELECT * FROM selene_chat_sessions
         WHERE source_mode != 'selene_supervised_qa'
+          AND source_mode != 'selene_classroom_teaching'
           AND title NOT LIKE 'Codex concurrency QA probe %'
         ORDER BY updated_at DESC, id DESC LIMIT ?
         """,
@@ -4108,12 +4260,12 @@ def _formation_braid_candidates(
             and source_id != "intelligence_os_answer"
         ):
             continue
-        packet = packet_by_source.get(source_id) or {}
+        packet = packet_by_source.get(source_id) or candidate.get("supported_semantics") or {}
         result.append(
             {
                 **candidate,
                 "supported_semantics": packet,
-                "source_refs": refs_by_source.get(source_id) or [],
+                "source_refs": refs_by_source.get(source_id) or candidate.get("source_refs") or [],
                 "exactness_lock": (
                     source_id == "answer_engine"
                     and str(answer_packet.get("domain") or "")
@@ -5563,6 +5715,12 @@ def _domain_answer_is_complete(support: dict[str, Any]) -> bool:
 
 
 def _domain_answer_should_be_direct_only(support: dict[str, Any]) -> bool:
+    units = (support.get("coordination_plan") or {}).get("coordination_units") or []
+    if any(item.get("responsible_owner") != "answer_engine"
+            and (item.get("obligation") or {}).get("required") is not False
+            and (item.get("obligation") or {}).get("kind") not in {"acknowledgement", "closure"}
+            for item in units if isinstance(item, dict)):
+        return False  # A domain result cannot replace another owner's part.
     if (
         str(support.get("selected_domain") or "") == "source_backed_research"
         and _domain_answer_is_complete(support)
@@ -6980,6 +7138,7 @@ def _local_chat_continuity(
     query: str = "",
     diagnostic_only: bool = False,
     current_speaker_envelope: dict[str, Any] | None = None,
+    session_scope_only: bool = False,
 ) -> dict[str, Any]:
     sessions = conn.execute(
         """
@@ -6988,6 +7147,7 @@ def _local_chat_continuity(
         LEFT JOIN selene_chat_messages m ON m.session_id = s.id
         WHERE s.status = 'selene_chat_active_supervised'
           AND s.source_mode != 'selene_supervised_qa'
+          AND s.source_mode != 'selene_classroom_teaching'
           AND s.title NOT LIKE 'Codex concurrency QA probe %'
         GROUP BY s.id
         ORDER BY s.updated_at DESC, s.id DESC
@@ -6997,13 +7157,14 @@ def _local_chat_continuity(
     ).fetchall()
     recent_sessions = (
         []
-        if diagnostic_only
+        if diagnostic_only or session_scope_only
         else [dict(row) for row in sessions]
     )
     params: list[Any] = []
     where = (
         "WHERE s.status = 'selene_chat_active_supervised' "
         "AND s.source_mode != 'selene_supervised_qa' "
+        "AND s.source_mode != 'selene_classroom_teaching' "
         "AND s.title NOT LIKE 'Codex concurrency QA probe %'"
     )
     if current_session_id:
@@ -7044,11 +7205,11 @@ def _local_chat_continuity(
         current_messages = [_chat_event_preview(row, preview_limit=900) for row in reversed(current_rows)]
     recent_events = (
         []
-        if diagnostic_only
+        if diagnostic_only or session_scope_only
         else [_chat_event_preview(row) for row in reversed(messages)]
     )
     relevant_events: list[dict[str, Any]] = []
-    query_terms = set() if diagnostic_only else _continuity_terms(query)
+    query_terms = set() if diagnostic_only or session_scope_only else _continuity_terms(query)
     if query_terms and current_session_id:
         search_rows = conn.execute(
             """
@@ -7059,6 +7220,7 @@ def _local_chat_continuity(
             JOIN selene_chat_sessions s ON s.id = m.session_id
             WHERE s.status = 'selene_chat_active_supervised'
               AND s.source_mode != 'selene_supervised_qa'
+              AND s.source_mode != 'selene_classroom_teaching'
               AND s.title NOT LIKE 'Codex concurrency QA probe %'
               AND m.session_id != ?
             ORDER BY m.id DESC

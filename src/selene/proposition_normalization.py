@@ -268,3 +268,127 @@ def _unique_relations(values: list[dict[str, Any]]) -> list[dict[str, Any]]:
             seen.add(key)
             result.append(value)
     return result[:12]
+
+
+_CORRECTION_VERB = r"correct(?:ing|s|ed)?|revis(?:e|es|ed|ing)|object(?:ing|s|ed)?\s+to"
+_CORRECTION_AUX = r"am|are|is|was|were|do|does|did|can|will|would|could|should|may|might|must|have|has|had|be|been|being|not|never|just|now|[a-z]+ly"
+_CORRECTION_OWNER = r"my|our|the|this|that|his|her|their|[a-z][a-z'-]*'s"
+_CORRECTION_LINK = r"concerns?|concerned|is(?: not)? about|was(?: not)? about"
+_CORRECTION_TARGETS = {
+        "timing": r"\b(?:timing|sequence|order|when (?:you|we) (?:evaluate|assess|criticize))\b",
+        "premise": r"\b(?:premise|assumption|evidence|truth|factual basis|underlying claim)\b",
+        "scope": r"\b(?:scope|applicability|boundary|where (?:it|this) applies)\b",
+}
+
+
+def _correction_target_parts(focus: str) -> tuple[list[str], list[str]]:
+    """Read coordinated/contrasted target noun phrases, not later topic words."""
+    focus = focus.strip(" ,:-")
+    if re.match(r"not only\b", focus):
+        positive, negative = re.sub(r"^not only\s+", "", focus).replace("but also", "and"), ""
+    elif re.match(r"not\b", focus):
+        contrast = re.split(r"\s+but\s+(?:rather\s+)?", focus[3:].strip(), maxsplit=1)
+        positive, negative = (contrast[1], contrast[0]) if len(contrast) == 2 else ("", contrast[0])
+    else:
+        contrast = re.split(r"\s*(?:[,—–]\s*)?\b(?:not|rather than|instead of)\s+", focus, maxsplit=1)
+        positive, negative = contrast[0], contrast[1] if len(contrast) == 2 else ""
+
+    def dimensions(value: str) -> list[str]:
+        value = re.split(r":|\b(?:because|since|although|if)\b", value, maxsplit=1)[0]
+        result = []
+        for part in re.split(r"[,—–]|\b(?:and|or)\b", value):
+            part = re.sub(r"^(?:(?:only|just|the|my|our|your|this|that|its|their|his|her)\s+)+", "", part.strip())
+            result.extend(key for key, pattern in _CORRECTION_TARGETS.items() if re.match(pattern, part))
+        return list(dict.fromkeys(result))
+    return dimensions(positive), dimensions(negative)
+
+
+def _correction_event(clause: str, inherited_mode: str, questioned: bool) -> dict[str, Any] | None:
+    clause = re.sub(r"^(?:(?:actually|well|no|yes|to be clear|for clarity)\s*[:,]\s*|actually\s+)", "", clause.strip())
+    nominal = re.search(rf"\b(?P<actor>{_CORRECTION_OWNER})\s+(?:correction|objection)\s+(?P<link>{_CORRECTION_LINK})\s+(?P<focus>.+)", clause)
+    verb = re.search(rf"\b(?P<verb>{_CORRECTION_VERB})\b", clause)
+    if nominal and (not verb or nominal.start() < verb.start()):
+        actor_text, focus = nominal["actor"], nominal["focus"]
+        root = not clause[:nominal.start()].strip()
+        actor = "current_speaker" if actor_text in {"my", "our"} else "unexpressed" if actor_text in {"the", "this"} else "third_party"
+        auxiliary, construction = nominal["link"], "nominal_correction"
+        lexical_past = nominal["link"] == "concerned"
+        current = root and actor in {"current_speaker", "unexpressed"}
+    elif verb:
+        lexical_past = verb["verb"].split()[0].endswith("ed")
+        prefix, focus = clause[:verb.start()].strip(), clause[verb.end():].strip()
+        agent = re.search(rf"\b(?P<actor>[a-z][a-z'-]*)\s+(?P<aux>(?:(?:{_CORRECTION_AUX})\s+)*)$", prefix + " ")
+        directive = re.fullmatch(r"(?:please\s*)?(?:do not|never)?", prefix) is not None and verb["verb"] in {"correct", "revise", "object to"}
+        if directive:
+            actor_text, actor, auxiliary, root = "you", "addressee", prefix, True
+            construction, current = "direct_correction_request", True
+        elif agent:
+            actor_text, auxiliary = agent["actor"], agent["aux"].strip()
+            actor = "current_speaker" if actor_text in {"i", "we"} else "addressee" if actor_text == "you" else "third_party"
+            before = prefix[:agent.start()].strip(" ,")
+            fronted = re.fullmatch(r"(.+?)\s+(?:is|are)\s+what", before)
+            cleft = re.fullmatch(r"it is\s+(.+?)(?:\s+that)?", before)
+            pseudo = before == "what" and re.match(r"is\s+", focus)
+            if fronted or cleft:
+                focus = (fronted or cleft).group(1)
+            elif pseudo:
+                focus = re.sub(r"^is\s+", "", focus)
+            root = not before or bool(fronted or cleft or pseudo)
+            construction = "focus_fronting" if fronted or cleft or pseudo else "actor_predicate_object"
+            current = root and actor == "current_speaker"
+        else:
+            actor_text, actor, auxiliary, root = "", "unresolved", "", False
+            construction, current = "unresolved_correction_clause", False
+    else:
+        return None
+    polarity = "negative" if re.search(r"\b(?:not(?!\s+only)|never)\b", auxiliary) else "positive"
+    mode = inherited_mode or ("questioned" if questioned else "hypothetical" if re.search(r"\b(?:can|would|could|should|may|might|must|will)\b", auxiliary)
+        else "past_or_completed" if lexical_past or re.search(r"\b(?:was|were|did|have|has|had)\b", auxiliary)
+        else "reported_or_embedded" if not root or actor == "third_party" or (actor == "addressee" and construction != "direct_correction_request")
+        else "requested" if construction == "direct_correction_request" else "asserted")
+    positive, excluded = _correction_target_parts(focus)
+    eligible = current and mode in {"asserted", "requested"}
+    return {"actor": actor, "actor_surface": actor_text, "modality": mode, "polarity": polarity,
+        "construction": construction, "candidate_targets": positive, "excluded_targets": excluded,
+        "eligible_current_scope": eligible, "source_clause": clause}
+
+
+def extract_correction_focus(text: str) -> dict[str, Any]:
+    """Represent attributed correction scope without promoting reports to intent."""
+    visible = re.sub(r"```[\s\S]*?```|~~~[\s\S]*?~~~", " ", str(text))
+    visible = re.sub(r'''"[^"]*"|“[^”]*”|`[^`\n]*`|(?<!\w)'[^'\n]+'(?!\w)|‘[^’]*’''', ' ', visible)
+    visible = " ".join(visible.casefold().replace("’", "'").split())
+    suffixes = {"m": "am", "re": "are", "s": "is", "d": "would", "ll": "will", "ve": "have"}
+    visible = re.sub(r"\b(i|we|you|he|she|it|they)'(m|re|s|d|ll|ve)\b", lambda m: m[1] + " " + suffixes[m[2]], visible)
+    negations = {"don't": "do not", "doesn't": "does not", "didn't": "did not", "isn't": "is not", "aren't": "are not", "wasn't": "was not", "weren't": "were not", "won't": "will not", "wouldn't": "would not", "can't": "can not", "couldn't": "could not", "shouldn't": "should not"}
+    visible = re.sub(r"\b(?:" + "|".join(map(re.escape, negations)) + r")\b", lambda m: negations[m[0]], visible)
+    targets, excluded, events = [], [], []
+    for sentence in re.findall(r"[^.!?;]+[.!?;]?", visible):
+        first = re.search(rf"\b(?:{_CORRECTION_VERB}|correction|objection)\b", sentence)
+        if not first:
+            continue
+        prefix = sentence[:first.start()]
+        inherited = ("hypothetical" if re.search(r"\b(?:if|when|unless|suppose|imagine|hypothetically)\b", prefix) or re.search(r"\b(?:if|unless)\b", sentence)
+            else "reported_or_embedded" if re.search(r"\b(?:says|said|reports|reported|claims|claimed|asks|asked|wonders|wondered)\b|\b(?:i|we|you|they)\s+(?:say|report|claim|ask|wonder)\b", prefix)
+            else "uncertain" if re.search(r"\b(?:maybe|perhaps)\b", prefix) else "")
+        # Split only coordinated correction predicates; contrasted noun phrases
+        # remain together. Embedded report/conditional scope survives the split.
+        parts = re.split(rf"\s+(?:and|but)\s+(?=(?:(?:[a-z][a-z'-]*\s+(?:(?:{_CORRECTION_AUX})\s+)*)?(?:{_CORRECTION_VERB})\b|(?:{_CORRECTION_OWNER})\s+(?:correction|objection)\s+(?:{_CORRECTION_LINK})\b))", sentence.rstrip(".!?;"))
+        for clause in parts:
+            event = _correction_event(clause, inherited, sentence.rstrip().endswith("?"))
+            if event is None:
+                continue
+            events.append(event)
+            if event["eligible_current_scope"]:
+                excluded.extend(event["excluded_targets"])
+                if event["polarity"] == "negative":
+                    excluded.extend(event["candidate_targets"])
+                else:
+                    targets.extend(event["candidate_targets"])
+    unique = list(dict.fromkeys(targets))
+    target = unique[0] if len(unique) == 1 and unique[0] not in excluded else ""
+    return {"status": "represented" if target else "competing_targets" if len(unique) > 1 else "not_represented",
+        "version": "v2_attributed_correction_scope", "events": events,
+        "target": target, "candidate_targets": unique, "excluded_targets": list(dict.fromkeys(excluded)),
+        "source": "explicit_current_turn_correction", "scope": "this_correction_only",
+        "target_establishes_truth": False, "other_premises_rejected": False}

@@ -12,6 +12,7 @@ from .conversation_signals import (
     explicit_humor_request,
 )
 from .registry import truncate
+from .meaning_router import interpret_teaching_situation, split_unquoted_text
 
 
 PRAGMATIC_BOUNDARY = (
@@ -840,7 +841,7 @@ def _unit_obligations(
             and (
                 inferred_statement_kind in {"closure", "conditional_disagreement"}
                 or re.search(
-                r"(?:^|[):.!?]\s*)(?:summarize|recap|take\s+(?:this|these)\s+in\s+order|"
+                r"(?:^|[):.!?]\s*)(?:(?:also|additionally)\s+)?(?:summarize|recap|calculate|count|take\s+(?:this|these)\s+in\s+order|"
                 r"give|tell|show|look\s+at|compare|contrast|explain|name|revise|update|adjust|return|"
                 r"recommend|choose|pick|select|suggest|propose|ask|write|make|sort|arrange|describe|identify|state|disagree|"
                 r"let\s+the\s+(?:conversation|chat)\s+end|close)\b",
@@ -1212,6 +1213,10 @@ def _question_kind(question: str) -> str:
         return "limitation"
     if re.search(r"\bwhat (?:would|should) you report\b", lower):
         return "requested_output"
+    situation = interpret_teaching_situation(question)
+    if (situation["context"]["purpose"] == "evaluation"
+            and situation["purpose_interpretation"]["basis"] == "bounded_contextual_relationship"):
+        return "direct_question"
     if any(
         token in lower
         for token in (
@@ -1408,10 +1413,10 @@ def _split_coordinated_acts(text: str, *, interrogative: bool) -> list[str]:
     """Split only visibly coordinated asks, preserving ordinary noun lists."""
     action = (
         r"(?:what|which|how|why|when|where|who|"
-        r"can|could|would|will|"
-        r"compare|contrast|explain|give|tell|show|look\s+at|list|summarize|recap|say|"
+        r"(?:please\s+)?(?:can|could|would|will|"
+        r"explore|evaluate|critique|compare|contrast|explain|give|tell|show|look\s+at|list|summarize|recap|say|"
         r"recommend|choose|pick|select|name|describe|identify|state|separate|distinguish|revise|update|adjust|"
-        r"calculate|count|walk|use|add|include|put|return|end|close|let|disagree|challenge)"
+        r"calculate|count|walk|use|add|include|put|return|end|close|let|disagree|challenge))"
     )
     normalized = re.sub(
         r"(?i)\b(?:first|second|third|finally|lastly)\s*,?\s*",
@@ -1425,9 +1430,9 @@ def _split_coordinated_acts(text: str, *, interrogative: bool) -> list[str]:
     ).strip()
     parts = [
         part.strip(" ,.?!")
-        for part in re.split(
-            rf"(?i)(?:;\s*|,\s*(?:and\s+)?|\s+and\s+|\s+then\s+)(?={action}\b)",
+        for part in split_unquoted_text(
             normalized,
+            rf"(?i)(?:;\s*|,\s*(?:and\s+)?|\s+and\s+|\s+then\s+)(?={action}\b)",
         )
         if part.strip(" ,.?!")
     ]
@@ -1516,6 +1521,12 @@ def _ambiguity_posture(
             "answer_strategy": "answer_from_unambiguous_context_or_ask_briefly_if_word_changes_answer",
             "reason": "the input detangler found more than one plausible meaning and did not choose one",
             "input_ambiguities": input_ambiguities,
+        }
+    if (reference or {}).get("resolution_reason") == "ordinal_has_no_available_member":
+        return {
+            "level": "material",
+            "answer_strategy": "ask_brief_clarifying_question",
+            "reason": "the requested referent is not determined by the available session alternatives",
         }
     if unresolved_ellipsis:
         return {
@@ -1778,7 +1789,7 @@ def _utterance_units(value: str) -> list[dict[str, Any]]:
             kind = "correction"
         elif re.match(
             r"^(?:(?:then|next|finally)\s+)?(?:please\s+)?"
-            r"(?:compare|contrast|explain|show|tell|look\s+at|help|give|list|summarize|check|"
+            r"(?:explore|evaluate|critique|compare|contrast|explain|show|tell|look\s+at|help|give|list|summarize|check|"
             r"recommend|choose|pick|select|suggest|propose|ask|acknowledge|write|make|sort|arrange|outline|walk|describe|identify|state|revise|update|adjust|"
             r"separate|distinguish|calculate|count|disagree|challenge|return\b.*\b(?:explain|answer|summarize))\b",
             lower,

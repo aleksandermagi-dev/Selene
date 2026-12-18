@@ -24,6 +24,7 @@ from .dual_horizon_context import (
 )
 from .referent_address import resolve_referent_address
 from .registry import truncate
+from .meaning_router import split_unquoted_text
 from .speaker_envelope import speaker_attribution
 from .session_proposition_ledger import (
     prepare_session_proposition_revision,
@@ -1011,18 +1012,24 @@ def _resolve_reference(
     candidates: list[str] = []
     for event in reversed(recent_events or []):
         event_preview = truncate(str(event.get("preview") or ""), 480)
-        event_candidates = _reference_candidates(event_preview, "")
-        if len(event_candidates) >= 2:
+        event_candidates = _ordered_reference_candidates(event_preview)
+        if event_candidates:
             candidates = event_candidates
             break
+    ordered_options_available = bool(candidates)
+    if not candidates:
+        candidates = _ordered_reference_candidates(previous_preview)
+        ordered_options_available = bool(candidates)
     if not candidates:
         candidates = _reference_candidates(previous_preview, active_topic)
-    selected = _select_reference_candidate(token, candidates, prior_referents or {})
+    ordinal = token in {"the first one", "first one", "the second one", "second one",
+                        "the third one", "third one", "the former", "former", "the latter", "latter"}
+    selected = _select_reference_candidate(token, candidates, prior_referents or {}) if not ordinal or ordered_options_available else ""
     if selected:
         status = "resolved"
         confidence = "bounded"
         resolved_to = selected
-    elif token in {"the other one", "that one", "this one", "that", "this", "it", "there", "he", "she"} and len(candidates) > 1:
+    elif ordinal or (token in {"the other one", "that one", "this one", "that", "this", "it", "there", "he", "she"} and len(candidates) > 1):
         status = "materially_ambiguous"
         confidence = "unresolved"
         resolved_to = ""
@@ -1037,11 +1044,13 @@ def _resolve_reference(
         "confidence": confidence,
         "resolution_status": status,
         "candidates": candidates,
+        "ordered_options_available": ordered_options_available,
+        "resolution_reason": "ordinal_has_no_available_member" if ordinal and not selected else "",
         "ask_if_materially_ambiguous": status == "materially_ambiguous",
     }
 
 
-def _reference_candidates(previous_preview: str, active_topic: str) -> list[str]:
+def _ordered_reference_candidates(previous_preview: str) -> list[str]:
     text = " ".join(previous_preview.split())
     candidates: list[str] = []
     numbered = re.findall(r"(?:^|[;.]\s*|\b)(?:option|route|plan|lesson)?\s*(?:one|two|three|1|2|3)\s*[:.)-]\s*([^;.!?]+)", text, flags=re.IGNORECASE)
@@ -1054,6 +1063,12 @@ def _reference_candidates(previous_preview: str, active_topic: str) -> list[str]
         )
         if pair:
             candidates.extend([pair.group(1).strip(" ,"), pair.group(2).strip(" ,")])
+    return list(dict.fromkeys(truncate(item, 160) for item in candidates if item))[:6]
+
+
+def _reference_candidates(previous_preview: str, active_topic: str) -> list[str]:
+    candidates = _ordered_reference_candidates(previous_preview)
+    text = " ".join(previous_preview.split())
     if not candidates and text:
         candidates.append(text)
     elif not candidates and active_topic:
@@ -1067,6 +1082,8 @@ def _select_reference_candidate(token: str, candidates: list[str], prior_referen
         "the second one": 1, "second one": 1, "the latter": 1, "latter": 1,
         "the third one": 2, "third one": 2,
     }
+    if token in {"the former", "former", "the latter", "latter"} and len(candidates) != 2:
+        return ""
     if token in index_map and len(candidates) > index_map[token]:
         return candidates[index_map[token]]
     if token == "the other one" and len(candidates) == 2:
@@ -1341,18 +1358,18 @@ def _utterance_units(
     contextual_kind = str((contextual_follow_up or {}).get("kind") or "")
     explicit_topic_shift = contextual_kind == "topic_shift"
     raw_units: list[str] = []
-    for sentence in re.split(r"(?<=[.!?])[\"”']?\s+|\n+", text.strip()):
+    for sentence in split_unquoted_text(text.strip(), r"(?<=[.!?])[\"”']?\s+|\n+"):
         sentence = sentence.strip()
         if not sentence:
             continue
         pieces = [
             part.strip(" ,")
-            for part in re.split(
-                r"(?i)(?:;\s*|,\s*(?:and\s+)?)(?=(?:can|could|would|will|what|which|how|why|"
-                r"compare|explain|give|tell|show|list|summarize|recap|recommend|choose|"
+            for part in split_unquoted_text(
+                sentence,
+                r"(?i)(?:;\s*|,\s*(?:and\s+)?)(?=(?:please\s+)?(?:can|could|would|will|what|which|how|why|"
+                r"explore|evaluate|critique|compare|explain|give|tell|show|list|summarize|recap|recommend|choose|"
                 r"suggest|propose|ask|write|sort|arrange|use|add|include|name|say|put|describe|identify|state|separate|"
                 r"distinguish|calculate|count)\b)",
-                sentence,
             )
             if part.strip(" ,")
         ]
@@ -1370,8 +1387,8 @@ def _utterance_units(
         ):
             kind = "correction"
         elif re.match(
-            r"^(?:(?:then|next|finally)\s+)?(?:please\s+)?"
-            r"(?:compare|explain|show|tell|help|give|list|summarize|check|walk|"
+            r"^(?:(?:then|next|finally|also|additionally)\s*,?\s+)?(?:please\s+)?"
+            r"(?:explore|evaluate|critique|compare|explain|show|tell|help|give|list|summarize|check|walk|"
             r"recommend|suggest|propose|ask|acknowledge|write|sort|arrange|use|add|include|name|say|put|describe|identify|state|separate|"
             r"distinguish|calculate|count|revise|update|adjust|return\b.*\b(?:explain|answer|summarize))\b",
             lower,

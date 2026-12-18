@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "set_id": "text-discovery-meaning-transfer-v1",
+  "split": "developer_discovery_not_blind_holdout",
+  "maximum_turns": 24,
+  "cases": [
+    {"id":"meaning-trailing","family":"relation_order","fixture":"develop","turns":[{"text":"Let's explore: collected dew increases when the flap closes.","expect":{"action":"explore","basis":{"outcome":"collected dew increases","condition":"the flap closes"}}}]},
+    {"id":"meaning-front-when","family":"relation_order","fixture":"develop","turns":[{"text":"Let's explore: When the flap closes, collected dew increases.","expect":{"action":"explore","basis":{"outcome":"collected dew increases","condition":"the flap closes"}}}]},
+    {"id":"meaning-front-after","family":"relation_order","fixture":"develop","turns":[{"text":"Please evaluate: After the fan stops, the ribbon sags.","expect":{"action":"evaluate","basis":{"outcome":"the ribbon sags","condition":"the fan stops"}}}]},
+    {"id":"meaning-front-negative","family":"relation_order","fixture":"develop","turns":[{"text":"Let's explore: Whenever the panel does not open, collected frost does not increase.","expect":{"action":"explore","basis":{"outcome":"collected frost does not increase","condition":"the panel does not open"}}}]},
+    {"id":"meaning-unfamiliar-purpose","family":"purpose_breadth","fixture":"develop","turns":[{"text":"Help me play with this possibility: pooled ink spreads when the board tilts.","expect":{"action":"explore","basis":{"outcome":"pooled ink spreads","condition":"the board tilts"}}}]},
+    {"id":"reason-changed-goal","family":"reason_transfer","fixture":"assess","turns":[{"text":"Let's explore: collected dew increases when the flap closes.","expect":{"action":"evaluate","basis":{"outcome":"collected dew increases","condition":"the flap closes"}}}]},
+    {"id":"reason-conflicting-evidence","family":"reason_transfer","fixture":"material","turns":[{"text":"Let's explore with conflicting evidence: pooled ink spreads when the board tilts.","expect":{"action":"evaluate","basis":{"outcome":"pooled ink spreads","condition":"the board tilts"}}}]},
+    {"id":"question-short-return","family":"question_return","fixture":"material","turns":[{"text":"Let's explore: collected dew increases when the flap closes.","expect":{"question_field":"evidence"}},{"text":"conflicting","expect":{"action":"evaluate","resume_action":"resume","basis":{"outcome":"collected dew increases","condition":"the flap closes"}}}]},
+    {"id":"question-paraphrase-return","family":"question_return","fixture":"material","turns":[{"text":"Let's explore: collected dew increases when the flap closes.","expect":{"question_field":"evidence"}},{"text":"The measurements disagree.","expect":{"action":"evaluate","resume_action":"resume","basis":{"outcome":"collected dew increases","condition":"the flap closes"}}}]},
+    {"id":"mixed-held-and-calculation","family":"composition","fixture":"material","turns":[{"text":"Let's explore: collected dew increases when the flap closes. Also calculate 7 + 6.","expect":{"question_field":"evidence","math_visible":"7 + 6 = 13","completed_min":1}}]},
+    {"id":"source-quoted-request","family":"source_scope","fixture":"develop","turns":[{"text":"The label reads \"Please evaluate: pooled ink spreads when the board tilts.\"","expect":{"no_taught_operation":true}}]},
+    {"id":"source-pending-method","family":"source_scope","fixture":"pending","turns":[{"text":"Let's explore: pooled ink spreads when the board tilts.","expect":{"no_taught_operation":true}}]},
+    {"id":"knowledge-unknown","family":"knowledge_boundary","fixture":"none","turns":[{"text":"What is a vellura?","expect":{"learning_gap":true}}]}
+  ]
+}
