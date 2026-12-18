@@ -6,10 +6,12 @@ existing reviewed concept lifecycle can make a principle available elsewhere.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from hashlib import sha256
 from typing import Any
 
+from .chat_intent import classify_chat_intent
 from .comprehension_integration import (
     apply_conversational_principle, propose_comprehension_concept, decide_comprehension_concept,
     CONVERSATIONAL_PRACTICE_ACTIONS,
@@ -17,8 +19,10 @@ from .comprehension_integration import (
 )
 from .education_expression_law import review_education_expression
 from .focused_questioning import build_focused_question_decision
-from .native_language_organ import realize_native_language
+from .input_detangler import detangle_user_input
 from .intelligence_os import validate_taught_choice_model, CAUSAL_CHOICE_FIELDS
+from .meaning_router import split_unquoted_text
+from .native_language_organ import realize_native_language
 from .exploratory_reasoning import build_taught_inquiry_operation
 from .registry import truncate
 from .speaker_envelope import build_speaker_envelope, speaker_attribution
@@ -243,6 +247,50 @@ def update_classroom(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[
     return _changed(conn, row["id"])
 
 
+def _pending_lesson_question(conn, row, lesson):
+    last = conn.execute(
+        """SELECT payload_json FROM selene_chat_messages
+        WHERE session_id=? AND role='selene'
+          AND COALESCE(json_extract(payload_json, '$.classroom_handoff.kind'), '') <> 'lesson_interruption'
+          AND (COALESCE(json_extract(payload_json, '$.self_state.used'), 0) = 0
+            OR COALESCE(json_extract(payload_json, '$.classroom_handoff.kind'), '') <> '')
+        ORDER BY id DESC LIMIT 1""",
+        (row["chat_session_id"],),
+    ).fetchone()
+    handoff = (json.loads(last["payload_json"]).get("classroom_handoff") or {}) if last else {}
+    if (handoff.get("question_context") or {}).get("kind") == "lesson_field" and (
+        handoff.get("artifact_provenance") or {}
+    ).get("lesson_fingerprint") == _lesson_fingerprint(lesson):
+        return handoff
+    return {}
+
+
+def _lesson_reply(text, intent):
+    # A mixed turn can volunteer a distinct answer without binding its check-in.
+    for part in split_unquoted_text(text, r"[.!?;]\s+"):
+        explicit = re.fullmatch(r"\s*(?:my answer is|the answer is|my answer\s*:)\s+(.+)", part, flags=re.I)
+        if explicit:
+            return explicit[1], ""
+    plain = text.casefold().replace("’", "'").strip(" .!?")
+    acts = set(intent.get("dialogue_acts") or [])
+    if "topic_shift" in acts:
+        return "", ""
+    if re.fullmatch(r"(?:no|later|pause|not (?:right )?now|not yet|pass)", plain) or re.search(
+        r"\b(?:give me|i need|can we (?:take|have)) (?:a |another )?(?:second|minute|moment|break)\b|"
+        r"^i (?:don't know|(?:am|'m) not sure)\b|^i(?: am|'m) not (?:quite |yet )?(?:sure|ready)\b",
+        plain,
+    ):
+        return "", "pause"
+    if acts.intersection({"question", "request"}) and not intent["self_state_requested"]:
+        return "", "clarify"
+    if intent.get("social_turn") and re.fullmatch(
+        r"(?:okay|ok|yes|right|sure|thanks|thank you|got it|sounds good)(?:[ ,]+(?:thanks|selene))?",
+        plain,
+    ):
+        return "", "pause"
+    return ("" if intent["self_state_requested"] else text), ""
+
+
 def send_classroom_turn(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, Any]:
     envelope = _teacher(payload)
     row = _row(conn, payload)
@@ -251,11 +299,31 @@ def send_classroom_turn(conn: sqlite3.Connection, payload: dict[str, Any]) -> di
     action = str(payload.get("action") or "discuss")
     if action not in {"discuss", "reflect", "apply", "clarify_application", "defer_application"}:
         raise ValueError("Unsupported classroom action")
-    text = _text(payload.get("text"), 2400)
+    text = str(payload.get("text") or "").strip()[:2400]
     if not text:
         raise ValueError("A message or application situation is required")
     pending = json.loads(row["evidence_json"]).get("pending_application") or {}
     stored_action = action
+    if action == "discuss":
+        interpreted = detangle_user_input(text).get("interpreted_text") or text
+        intent = classify_chat_intent(interpreted)
+        lesson = json.loads(row["lesson_json"])
+        question = {} if row["concept_id"] else _pending_lesson_question(conn, row, lesson)
+        field = question.get("missing_field")
+        if field in LESSON_FIELDS and not lesson.get(field):
+            answer, interruption = _lesson_reply(text, intent)
+            choice_fields = {"when_purpose", "preferred_action"}
+            options = {"exploration", "evaluation", "clarification", "explore", "evaluate", "clarify"}
+            if answer and (field not in choice_fields or answer in options):
+                lesson[field] = answer
+                update_classroom(conn, {**payload, "lesson": lesson})
+                row = _row(conn, payload)
+                action = "reflect"
+                stored_action = "reflect_with_check_in" if intent["self_state_requested"] else action
+            elif interruption:
+                stored_action = f"lesson_interruption:{interruption}"
+        if stored_action == "discuss" and intent["self_state_requested"]:
+            stored_action = "check_in"
     if action in {"clarify_application", "defer_application"}:
         if (not pending or int(payload.get("question_message_id") or 0) != pending.get("question_message_id")
                 or pending.get("lesson_fingerprint") != _lesson_fingerprint(json.loads(row["lesson_json"]))):
@@ -269,21 +337,6 @@ def send_classroom_turn(conn: sqlite3.Connection, payload: dict[str, Any]) -> di
             if field not in {*allowed, "relational_basis"}:
                 raise ValueError("Revisit the causal model to resolve competing reasons or scope")
             stored_action = f"clarify_application:{field}:{value if field in allowed else ''}"
-    if action == "discuss" and not row["concept_id"]:
-        last = conn.execute("SELECT payload_json FROM selene_chat_messages WHERE session_id=? AND role='selene' ORDER BY id DESC LIMIT 1", (row["chat_session_id"],)).fetchone()
-        pending = (json.loads(last["payload_json"]).get("classroom_handoff") or {}) if last else {}
-        field = pending.get("missing_field")
-        lesson = json.loads(row["lesson_json"])
-        # A direct answer is bound to the actual previous question. No
-        # free-form statement elsewhere silently becomes a lesson field.
-        declined = text.casefold().strip(" .!?") in {"no", "not now", "later", "pause", "i don't know", "i am not sure", "i'm not sure"}
-        if field in LESSON_FIELDS and not lesson.get(field) and not declined:
-            if field not in {"when_purpose", "preferred_action"} or text in {"exploration", "evaluation", "clarification", "explore", "evaluate", "clarify"}:
-                lesson[field] = text
-                update_classroom(conn, {**payload, "lesson": lesson})
-                row = _row(conn, payload)
-                action = "reflect"
-                stored_action = action
     # Internal context is bound to the stored classroom, never supplied as an
     # arbitrary response seed to the public Chat route.
     conn.execute("UPDATE selene_classroom_sessions SET turn_action=? WHERE id=?", (stored_action, row["id"]))
@@ -325,7 +378,10 @@ def send_classroom_turn(conn: sqlite3.Connection, payload: dict[str, Any]) -> di
 def classroom_handoff(conn: sqlite3.Connection, chat_session_id: int, prompt: str, *, teacher_text: str | None = None) -> dict[str, Any]:
     result = _build_classroom_handoff(conn, chat_session_id, prompt, teacher_text=teacher_text)
     if result:
-        lesson = json.loads(conn.execute("SELECT lesson_json FROM selene_classroom_sessions WHERE chat_session_id=?", (chat_session_id,)).fetchone()[0])
+        row = conn.execute("SELECT lesson_json,turn_action FROM selene_classroom_sessions WHERE chat_session_id=?", (chat_session_id,)).fetchone()
+        lesson = json.loads(row["lesson_json"])
+        if row["turn_action"] == "reflect_with_check_in":
+            result["include_check_in"] = True
         result["artifact_provenance"] = {"producer": "existing_comprehension_question_and_reasoning_owners",
             "kind": result["kind"], "lesson_fingerprint": _lesson_fingerprint(lesson),
             "scaffolding_is_learner_evidence": False}
@@ -334,10 +390,25 @@ def classroom_handoff(conn: sqlite3.Connection, chat_session_id: int, prompt: st
 
 def _build_classroom_handoff(conn: sqlite3.Connection, chat_session_id: int, prompt: str, *, teacher_text: str | None = None) -> dict[str, Any]:
     row = conn.execute("SELECT * FROM selene_classroom_sessions WHERE chat_session_id=?", (chat_session_id,)).fetchone()
-    if not row:
+    if not row or row["turn_action"] == "check_in":
         return {}
     lesson = json.loads(row["lesson_json"])
     source_refs = [f"selene_classroom:{row['id']}", "speaker:Aleks"]
+    if row["turn_action"].startswith("lesson_interruption:"):
+        question = _pending_lesson_question(conn, row, lesson).get("question_context") or {}
+        if row["turn_action"] == "lesson_interruption:pause":
+            reply = "Of course. We can leave this question open and come back when you’re ready."
+        elif re.search(r"\bexample\b", (teacher_text or prompt).lower()) and lesson.get("example"):
+            reply = f"An example from our working notes is: {lesson['example']}"
+        elif question:
+            detail = question["missing_detail"]
+            if detail == "the distinction we are working on" and re.search(r"\bexample\b", (teacher_text or prompt).lower()):
+                reply = "For example, a due date tells us when work is expected, while a completion date tells us when it finished. What two things are we trying to tell apart here?"
+            else:
+                reply = f"We're looking for {detail}. {question['why_it_matters']}"
+        else:
+            reply = "We can keep that open while we clarify the question."
+        return {"kind": "lesson_interruption", "response_seed": reply, "source_refs": source_refs}
     if row["turn_action"] == "discuss":
         interpretation = interpret_working_teaching_statement(teacher_text or prompt, causal_model=lesson.get("causal_model"))
         if interpretation.get("status") in {"working_relationship_proposed", "working_relationship_needs_clarification"}:
@@ -413,7 +484,8 @@ def _build_classroom_handoff(conn: sqlite3.Connection, chat_session_id: int, pro
             "question_message_id": pending["question_message_id"],
             "scope": "this_application_only", "speaker": "Aleks"}
         source_refs += [f"selene_chat_message:{pending['question_message_id']}"]
-    result = apply_conversational_principle(lesson, scenario, reconstruction=row["turn_action"] == "reflect", clarified_purpose=clarified_purpose,
+    reconstruct = row["turn_action"] in {"reflect", "reflect_with_check_in"}
+    result = apply_conversational_principle(lesson, scenario, reconstruction=reconstruct, clarified_purpose=clarified_purpose,
         clarified_context=clarified_context, relation=relation)
     if not result.get("semantic_propositions"):
         if result.get("status") == "domain_owner_required":
@@ -439,7 +511,7 @@ def _build_classroom_handoff(conn: sqlite3.Connection, chat_session_id: int, pro
             "predicate": "be", "object": "that " + clarification["reason"]})
     realization = realize_native_language(conn, {"prompt": prompt, "semantic_propositions": result["semantic_propositions"],
         "source_refs": source_refs, "intent_decision": {"intent": "reasoning", "answer_shape": "best_current_answer"}}, record_run=False)
-    return {"kind": "reconstruction" if row["turn_action"] == "reflect" else "application",
+    return {"kind": "reconstruction" if reconstruct else "application",
             "response_seed": realization["candidate_text"], "decision": result, "source_refs": source_refs,
             "clarification": clarification,
             "structural_interpretation_only": True, "universal_understanding_claimed": False}

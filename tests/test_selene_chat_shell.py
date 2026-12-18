@@ -452,6 +452,54 @@ def test_natural_correction_and_mixed_check_in_summary_stay_conversational(tmp_p
     assert mixed["memory_write_active"] is False
 
 
+@pytest.mark.parametrize("prefix", ["", "How are you, Selene? Also, "])
+def test_chat_recovers_the_recent_comparison_and_preserves_a_check_in(tmp_path, prefix):
+    conn = _conn(tmp_path)
+    _seed_activation_ready_state(conn)
+    route_request(conn, "activation.approve", {"approval_phrase": ACTIVATION_APPROVAL_PHRASE})
+    first = route_request(conn, "selene_chat.send", {"text": "Let's compare hanging hooks or labeled bins."})["result"]
+    reply = route_request(conn, "selene_chat.send", {
+        "session_id": first["session_id"], "text": f"{prefix}What were we just comparing?",
+    })["result"]
+    assert "hanging hooks and labeled bins" in reply["candidate_text"].lower()
+    assert reply["self_state"]["used"] is bool(prefix)
+
+
+def test_chat_preserves_a_verified_answer_and_a_separate_unmeasured_quantity(tmp_path):
+    conn = _conn(tmp_path)
+    _seed_activation_ready_state(conn)
+    route_request(conn, "activation.approve", {"approval_phrase": ACTIVATION_APPROVAL_PHRASE})
+    reply = route_request(conn, "selene_chat.send", {
+        "text": "What is 6 + 7? Then tell me whether the full basket weighs more than 9 kg. We haven't weighed it full.",
+    })["result"]
+    text = reply["candidate_text"].lower()
+    assert "6 + 7 = 13" in text
+    assert "weight of the basket when full" in text
+
+
+def test_chat_resolves_an_ordinal_against_the_immediately_supplied_pair(tmp_path):
+    conn = _conn(tmp_path)
+    _seed_activation_ready_state(conn)
+    route_request(conn, "activation.approve", {"approval_phrase": ACTIVATION_APPROVAL_PHRASE})
+    prompt = {"text": "We could use a cork panel or a glass panel."}
+    first = route_request(conn, "selene_chat.send", prompt)["result"]
+    reply = route_request(conn, "selene_chat.send", {
+        "session_id": first["session_id"], "text": "Would the second one hold up better outdoors?",
+    })["result"]
+    assert "glass panel" in reply["candidate_text"].lower()
+    assert "rephrase" not in reply["candidate_text"].lower()
+
+
+def test_chat_calculates_a_count_change_from_explicit_matching_quantities(tmp_path):
+    conn = _conn(tmp_path)
+    _seed_activation_ready_state(conn)
+    route_request(conn, "activation.approve", {"approval_phrase": ACTIVATION_APPROVAL_PHRASE})
+    reply = route_request(conn, "selene_chat.send", {
+        "text": "There are seven rivets. We add four rivets. How many rivets are there now?",
+    })["result"]
+    assert "11 rivets" in reply["candidate_text"].lower()
+
+
 def test_active_chat_applies_scope_revision_without_erasing_session_context_or_writing_memory(tmp_path):
     conn = _conn(tmp_path)
     _seed_activation_ready_state(conn)
@@ -2043,7 +2091,8 @@ def test_active_selene_chat_direct_concept_hides_model_scaffolding(tmp_path):
     _assert_locked(result)
 
 
-def test_active_selene_chat_answers_ordinary_self_check_in_without_scaffolding(tmp_path):
+@pytest.mark.parametrize("text", ["How are you?", "Glad you're here :) how are you?"])
+def test_active_selene_chat_answers_ordinary_self_check_in_without_scaffolding(tmp_path, text):
     conn = _conn(tmp_path)
     _seed_activation_ready_state(conn)
     route_request(conn, "activation.approve", {"approval_phrase": ACTIVATION_APPROVAL_PHRASE})
@@ -2051,11 +2100,12 @@ def test_active_selene_chat_answers_ordinary_self_check_in_without_scaffolding(t
     result = route_request(
         conn,
         "selene_chat.send",
-        {"text": "How are you?"},
+        {"text": text},
     )["result"]
 
     assert result["intent_decision"]["intent"] == "self_state"
     assert result["self_state"]["used"] is True
+    assert result["visible_speech_seed"]["selected_source_id"] == "grounded_self_state"
     assert any(
         marker in result["candidate_text"].lower()
         for marker in ("present and attentive", "presence and attention")

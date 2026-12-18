@@ -11,6 +11,7 @@ from .conversation_signals import (
     explicit_conversational_closure_request,
     explicit_humor_request,
 )
+from .contextual_speech import recent_comparison_requested
 from .registry import truncate
 from .meaning_router import interpret_teaching_situation, split_unquoted_text
 
@@ -1285,7 +1286,7 @@ def _contains_self_state_check_in(value: str) -> bool:
 
 
 def _contains_session_summary_request(value: str) -> bool:
-    return bool(
+    return recent_comparison_requested(value) or bool(
         re.search(
             r"\b(?:(?:give|tell|show)\s+(?:me|us)\s+(?:a\s+)?(?:short\s+|brief\s+)?"
             r"(?:summary|recap)|(?:summarize|sum up|recap)\s+(?:this|our|the)\s+"

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "./api";
 import ClassroomEvidence from "./ClassroomEvidence";
 import ClassroomCausalModel, { type CausalModel } from "./ClassroomCausalModel";
@@ -41,6 +41,7 @@ export default function Classroom({ initialClassroomId, onStudy, onDream }: { in
   const requestId = useRef(0);
   const activeRef = useRef(true);
   const transcript = useRef<HTMLDivElement>(null);
+  const followNextReply = useRef(false);
   const messageInput = useRef<HTMLTextAreaElement>(null);
   const lessonNotes = useRef<HTMLDetailsElement>(null);
 
@@ -62,8 +63,16 @@ export default function Classroom({ initialClassroomId, onStudy, onDream }: { in
     return () => controller.abort();
   }, [initialClassroomId]);
 
-  function receive(result: Detail) {
+  useLayoutEffect(() => {
+    if (!followNextReply.current) return;
+    followNextReply.current = false;
+    const log = transcript.current;
+    if (log) log.scrollTop = log.scrollHeight;
+  }, [view]);
+
+  function receive(result: Detail, followReply = false) {
     if (!activeRef.current) return;
+    followNextReply.current = followReply;
     setView(result);
     setLesson({ ...EMPTY, ...result.item.lesson });
     setClassification(result.item.classification);
@@ -102,11 +111,6 @@ export default function Classroom({ initialClassroomId, onStudy, onDream }: { in
     return view;
   }
 
-  function followTranscript() {
-    // Follow only explicit turns. Opening history never moves the reader.
-    requestAnimationFrame(() => transcript.current?.lastElementChild?.scrollIntoView({ block: "end" }));
-  }
-
   async function send(mode = action) {
     if (!view || view.item.status !== "active") return;
     const content = mode === "reflect" ? "Explain the distinction, its reason and its limits in your own words." : message.trim();
@@ -115,9 +119,8 @@ export default function Classroom({ initialClassroomId, onStudy, onDream }: { in
       await saveDraft();
       const result = await post("send", { text: content, action: mode });
       if (!activeRef.current) return;
-      receive(result);
+      receive(result, true);
       if (mode !== "reflect") setMessage("");
-      followTranscript();
     });
   }
 
@@ -139,8 +142,7 @@ export default function Classroom({ initialClassroomId, onStudy, onDream }: { in
         clarification_purpose: clarificationPurpose,
         clarification_value: clarificationPurpose,
         question_message_id: pending.question_message_id,
-      }));
-      followTranscript();
+      }), true);
     });
   }
 
@@ -194,7 +196,7 @@ export default function Classroom({ initialClassroomId, onStudy, onDream }: { in
             <p className="plainHelp">{view.study_origin.returned_answer_message_id ? "An answer has returned to Study. Its general use still requires teaching review." : "Discuss first. Choose one of your recorded replies below when it is ready to return as your answer."}</p>
             <button type="button" disabled={busy} onClick={() => void run(async () => { if (view.study_origin) await onStudy(view.study_origin.study_session_id); })}>Return to the original Study session</button>
           </aside> : null}
-          <div className="classroomTranscript" ref={transcript} role="log" aria-label="Classroom conversation" aria-live="polite" aria-busy={busy}>
+          <div key={view.item.id} className="classroomTranscript" ref={transcript} tabIndex={0} role="log" aria-label="Classroom conversation" aria-live="polite" aria-busy={busy}>
             {view.messages.length ? view.messages.map(item => <article key={item.id} className={`classroomMessage ${item.role === "selene" ? "learner" : "teacher"}`}>
               <strong>{item.role === "selene" ? "Selene" : "Aleks"}</strong>
               {item.classroom.clarification?.scope === "this_application_only" ? <p className="plainHelp">Returning to: {item.classroom.decision?.scenario}</p> : null}

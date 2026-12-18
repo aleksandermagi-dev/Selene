@@ -19,7 +19,6 @@ $relativeTargets = @(
     "scripts\__pycache__",
     "src\selene\__pycache__",
     "tests\__pycache__",
-    "review_ui\__pycache__",
     "src\selene.egg-info",
     "tmp_transfer_check.sqlite3",
     "selene_sidecar.log",

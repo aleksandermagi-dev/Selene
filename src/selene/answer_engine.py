@@ -17,7 +17,7 @@ from .pragmatic_planner import build_pragmatic_plan, evaluate_response_coverage
 from .registry import truncate
 from .source_backed_research import research_from_sources
 from .supported_semantics import build_text_supported_semantic_packet
-from .verified_math import verify_bounded_math
+from .verified_math import verify_bounded_math, visible_count_expression
 
 
 ANSWER_ENGINE_BOUNDARY = (
@@ -461,6 +461,9 @@ def run_verified_math_answer(payload: dict[str, Any] | None = None) -> dict[str,
     verified = verification.get("verified") is True
     direct_answer = str(verification.get("result_summary") or "").strip() if verified else ""
     if verified:
+        counted = visible_count_expression(request["prompt"]) if not expression else None
+        if counted:
+            direct_answer = f"The resulting count is {verification['result_value']} {counted[1]}."
         direct_answer = truncate(
             f"{direct_answer} {_verified_math_explanation(request['prompt'], verification)}".strip(),
             5000,
@@ -1281,6 +1284,8 @@ def _adapter_not_available(
 
 def _looks_like_math(value: str) -> bool:
     lower = value.lower()
+    if visible_count_expression(value):
+        return True
     if _contains_any(lower, ("calculate", "arithmetic", "equation", "solve for", "percentage", "square root")):
         return True
     if _contains_any(lower, ("multiply", "divide")) and re.search(r"\d", value):

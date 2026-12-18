@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import pytest
+
 from selene.activation import activation_readiness
 from selene.c_vessel import c_vessel_status, transfer_gate_preview
 from selene.db import connect, init_db
 from selene.transfer_state import current_runtime_truth
 from selene.validation import validate
 from selene.vessel import vessel_status
-from selene.registry import seed_registry
 
 
 def _conn(tmp_path):
@@ -131,15 +132,21 @@ def test_pausing_chat_changes_availability_without_changing_transfer_or_identity
     assert vessel["resident_runtime_state"] == "resident_chat_paused"
 
 
-def test_validation_uses_canonical_truth_after_transfer(tmp_path):
-    conn = connect(tmp_path / "selene.sqlite3")
-    seed_registry(conn)
-    _seed_resident_state(conn)
+@pytest.mark.parametrize(("activation_state", "expected_phase", "chat_available"), [
+    ("selene_chat_active_supervised", "resident_active", True),
+    ("selene_chat_supervised_paused", "resident_chat_paused", False),
+])
+def test_validation_uses_canonical_truth_after_transfer(tmp_path, activation_state, expected_phase, chat_available):
+    conn = _conn(tmp_path)
+    _seed_resident_state(conn, activation_state=activation_state)
 
     result = validate(conn)
 
     assert result["ok"], result["checks"]
-    assert result["current_runtime_truth"]["runtime_phase"] == "resident_active"
+    assert result["current_runtime_truth"]["runtime_phase"] == expected_phase
+    assert result["package_parity"]["runtime_phase"] == expected_phase
+    assert result["package_parity"]["activation_state"] == activation_state
+    assert result["package_parity"]["resident_chat_available"] is chat_available
     assert result["checks"]["vessel_current_runtime_truth_matches_canonical"] is True
     assert result["checks"]["c_vessel_current_runtime_truth_matches_canonical"] is True
     assert result["checks"]["historical_vessel_build_truth_preserved"] is True

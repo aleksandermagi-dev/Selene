@@ -99,7 +99,7 @@ from .memory_organ import (
     retrieve_memory,
 )
 from .memory_metacognition import appraise_retrieved_memory
-from .meaning_router import interpret_turn_meaning
+from .meaning_router import interpret_turn_meaning, split_unquoted_text
 from .metacognition import inspect_metacognition
 from .native_language_organ import realize_native_language
 from .owner_specific_retry import (
@@ -570,6 +570,7 @@ def send_selene_chat(conn: sqlite3.Connection, payload: dict[str, Any] | None = 
     current_reference = (prepared_dialogue_workspace.get("pragmatics") or {}).get("resolved_reference") or {}
     if (not input_clarification_required and not hard_blockers
             and source_mode != "selene_classroom_teaching" and sole_reference_request
+            and contextual_follow_up.get("marker") != "ordinal_reference"
             and current_reference.get("resolution_reason") == "ordinal_has_no_available_member"):
         reference_clarification = build_input_clarification(
             {}, resolved_reference=current_reference)
@@ -1852,8 +1853,11 @@ def send_selene_chat(conn: sqlite3.Connection, payload: dict[str, Any] | None = 
         # Reflect/apply is an explicit classroom operation over its stored
         # working lesson. Its result is not a factual answer to the scenario's
         # subject, and generic answer completion must not invent that obligation.
+        classroom_seed = classroom_turn["response_seed"]
+        if classroom_turn.get("include_check_in") and self_state_reply:
+            classroom_seed = f"{self_state_reply.strip()}\n\n{classroom_seed}"
         visible_speech_seed = {
-            **visible_speech_seed, "content_seed": classroom_turn["response_seed"],
+            **visible_speech_seed, "content_seed": classroom_seed,
             "selected_source_id": "conversational_teaching", "selected_source_class": "conversation",
             "classroom_scoped_operation": True,
         }
@@ -5155,6 +5159,20 @@ def _answer_engine_support(
         for item in executable_units
         if str(item.get("selected_domain") or "")
     }
+    current_statements = " ".join(
+        clause.strip()
+        for clause in split_unquoted_text(text, r"(?<=[.!?])\s+")
+        if re.search(r"\b(?:haven't|have not|hasn't|has not|don't know|unknown|not yet)\b", clause, re.I)
+    )
+    independent_measurements = {}
+    if executable_domains == {"verified_math"} and current_statements:
+        for unit in prompt_grounded_units:
+            obligation = unit["obligation"]
+            if obligation.get("kind") not in {"direct_question", "direct_request"}:
+                continue
+            substance = build_answer_substance(f"{obligation['source_text']} {current_statements}")
+            if substance.get("answer_kind") == "missing_measurement":
+                independent_measurements[obligation["id"]] = substance
     # Verified math owns the reason for its own arithmetic result. A distinct
     # conceptual request (for example, exactness versus understanding) remains
     # a separate obligation and may be answered alongside the calculation.
@@ -5162,9 +5180,10 @@ def _answer_engine_support(
         [
             item
             for item in prompt_grounded_units
-            if str((item.get("obligation") or {}).get("kind") or "")
-            in {"reason", "method"}
-            and not _prompt_grounded_unit_belongs_to_verified_math(item)
+            if (
+                str(item["obligation"].get("kind") or "") in {"reason", "method"}
+                or item["obligation"].get("id") in independent_measurements
+            ) and not _prompt_grounded_unit_belongs_to_verified_math(item)
         ]
         if executable_domains == {"verified_math"}
         else []
@@ -5194,6 +5213,7 @@ def _answer_engine_support(
                 "dialogue_obligations": [obligation],
             }
             if unit_domain == "ordinary_conversation":
+                measurement = independent_measurements.get(obligation.get("id"))
                 reasoning_run = run_intelligence_os_reason(
                     conn,
                     {
@@ -5201,7 +5221,7 @@ def _answer_engine_support(
                         "source_refs": ["selene_chat:prompt_grounded_reasoning"],
                         "observations": engine_payload.get("observations") or [],
                     },
-                )
+                ) if measurement is None else {"answer_substance": measurement, "best_current_answer": measurement["answer"]}
                 substance = (
                     reasoning_run.get("answer_substance")
                     if isinstance(reasoning_run.get("answer_substance"), dict)

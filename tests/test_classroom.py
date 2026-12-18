@@ -154,6 +154,67 @@ def test_pending_question_answer_updates_only_the_working_lesson_and_edits_inval
         conn.close()
 
 
+def test_check_in_answers_without_consuming_a_pending_lesson_question(tmp_path):
+    conn = _active_conn(tmp_path)
+    try:
+        cid = start_classroom(conn, _payload(title="A conversational distinction"))["item"]["id"]
+        pending = send_classroom_turn(conn, _payload(cid, action="reflect", text="What is missing?"))
+        assert pending["messages"][-1]["classroom"]["missing_field"] == "principle"
+
+        for prompt in ("How are you?", "Glad you're here :) how are you?"):
+            check_in = send_classroom_turn(conn, _payload(cid, text=prompt))
+            assert check_in["item"]["lesson"] == pending["item"]["lesson"]
+            assert check_in["item"]["evidence"] == pending["item"]["evidence"]
+            assert check_in["item"]["concept_id"] is None
+            assert check_in["messages"][-1]["classroom"] == {}
+            reply = check_in["messages"][-1]["content"].lower()
+            assert any(marker in reply for marker in ("present", "presence and attention"))
+
+        answer = send_classroom_turn(conn, _payload(cid, text=LESSON["principle"]))
+        assert answer["item"]["lesson"]["principle"] == LESSON["principle"]
+        assert answer["messages"][-1]["classroom"]["missing_field"] == "why"
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("interruption", [
+    "Could you rephrase the question first?",
+    "I'm not quite sure yet.",
+    "Thanks, give me a moment.",
+])
+def test_classroom_interruption_preserves_question_for_real_answer(tmp_path, interruption):
+    conn = _active_conn(tmp_path)
+    try:
+        cid = start_classroom(conn, _payload(title="Schedule records"))["item"]["id"]
+        pending = send_classroom_turn(conn, _payload(cid, action="reflect", text="What is missing?"))
+        paused = send_classroom_turn(conn, _payload(cid, text=interruption))
+        assert paused["item"]["lesson"] == pending["item"]["lesson"]
+        assert paused["item"]["evidence"] == pending["item"]["evidence"]
+        assert paused["messages"][-1]["classroom"]["kind"] == "lesson_interruption"
+
+        principle = "A due date records a target; a completion date records what happened."
+        resumed = send_classroom_turn(conn, _payload(cid, text=principle))
+        assert resumed["item"]["lesson"]["principle"] == principle
+        assert resumed["messages"][-1]["classroom"]["missing_field"] == "why"
+    finally:
+        conn.close()
+
+
+def test_classroom_handles_a_check_in_and_explicit_lesson_answer_together(tmp_path):
+    conn = _active_conn(tmp_path)
+    try:
+        cid = start_classroom(conn, _payload(title="Schedule records"))["item"]["id"]
+        send_classroom_turn(conn, _payload(cid, action="reflect", text="What is missing?"))
+        principle = "targets and actual completion belong in separate columns."
+        mixed = send_classroom_turn(conn, _payload(cid, text=f"How are you, Selene? My answer is {principle}"))
+        assert mixed["item"]["lesson"]["principle"] == principle
+        message = mixed["messages"][-1]
+        assert message["classroom"]["missing_field"] == "why"
+        assert any(word in message["content"].lower() for word in ("attentive", "attention"))
+    finally:
+        conn.close()
+
+
 def test_classroom_revision_preserves_parent_and_holds_use_until_reviewed_again(tmp_path):
     conn = _active_conn(tmp_path)
     try:

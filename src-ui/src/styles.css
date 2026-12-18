@@ -9,7 +9,18 @@
 .classroomHeading h3 { margin-right: auto; }
 .classroomJump button { width: auto; }
 .classroomLesson { scroll-margin-block-start: 1rem; }
-.classroomTranscript { min-height: 180px; padding: .75rem; border: 1px solid var(--soft-border); border-radius: 16px; background: var(--front-panel-bg); }
+.classroomTranscript {
+  min-height: 180px;
+  max-height: clamp(180px, 42dvh, 24rem);
+  overflow-y: scroll;
+  scrollbar-gutter: stable;
+  scrollbar-color: var(--text-muted) var(--front-panel-bg);
+  padding: .75rem;
+  border: 1px solid var(--soft-border);
+  border-radius: 16px;
+  background: var(--front-panel-bg);
+}
+.classroomTranscript:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; }
 .classroomMessage { padding: .9rem 1.1rem; margin: .75rem 0; max-width: 90%; border-radius: 14px; }
 .classroomMessage p { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; margin: .5rem 0 0; }
 .classroomMessage.learner { background: var(--selene-bubble); color: var(--selene-text); }

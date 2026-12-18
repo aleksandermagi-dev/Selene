@@ -6,9 +6,11 @@ from typing import Any
 from .answer_ownership import research_domain_requested
 from .capability_self_assessment import capability_status_request_signal
 from .conversation_signals import actually_marks_correction, explicit_correction_signal
+from .emoji_expression import EMOJI_MEANINGS
 from .relational_context import interpret_relational_context
 from .resident_authority import evaluate_requested_actions
 from .semantic_arbitration import build_canonical_meaning_frame
+from .verified_math import visible_count_expression
 from .proposition_normalization import extract_correction_focus
 
 
@@ -21,6 +23,22 @@ _QUOTE_RE = re.compile(
     r'"([^"\n]{1,800})"|“([^”\n]{1,800})”|`([^`\n]{1,800})`|(?<!\w)\'([^\'\n]{2,800})\'(?!\w)'
 )
 _WORD_RE = re.compile(r"[a-z0-9]+(?:'[a-z]+)?")
+_CHECK_IN_SYMBOL = re.compile(
+    "|".join(re.escape(symbol) for symbol in sorted(EMOJI_MEANINGS, key=len, reverse=True))
+    + r"|[:;]-?[()dp](?!\w)|(?<!\w)\(-?[:;](?!\w)|[\U0001f300-\U0001faff]\ufe0f?"
+)
+_DIRECT_CHECK_IN = re.compile(
+    r"(?:^|[,;.!?—–]\s*|\band\s+)"
+    r"(?:so |and )?(?:how are you(?: doing| feeling| holding up)?"
+    r"|how(?: have|'ve) you been|how(?: is|'s) it going"
+    r"|(?:are )?you (?:doing|feeling) (?:okay|alright)|what(?:'s| is|s) up(?: with you)?)"
+    r"(?: right now| today| lately)?(?:\s*,\s*(?:selene|by the way))?"
+    r"(?=\s*(?:,?\s+and\b|[;.!?—–]|$))"
+)
+_REPORTED_QUESTION = re.compile(
+    r"\b(?:i|we|he|she|they|someone|you)\s+(?:asked|said|wrote|texted|wondered)"
+    r"(?:\s+(?:me|us|him|her|them|you))?\s*[:,]?\s*$"
+)
 
 _ACTION_ON_QUOTE = (
     "follow",
@@ -391,7 +409,8 @@ def interpret_turn_meaning(
     question = question_shape["question"] is True
     explicit_request = bool(
         re.search(
-            r"(?:^|[.!?]\s+)(?:please\s+)?"
+            r"(?:^|[.!?]\s+)(?:(?:hey|hi|hello)(?:\s+selene)?[ ,]+)?"
+            r"(?:(?:can|could|would) you\s+)?(?:please\s+)?"
             r"(?:answer|explain|compare|calculate|solve|check|find|show|tell|give|help|plan|review|"
             r"summarize|describe|recommend|suggest|outline|propose|revise|update|adjust|walk\s+me\s+through)\b",
             routing_text,
@@ -1056,6 +1075,8 @@ def _domain_candidates(
 
 
 def _looks_like_math(raw: str, routing_text: str) -> bool:
+    if visible_count_expression(routing_text):
+        return True
     if _has_any(routing_text, ("calculate", "arithmetic", "equation", "solve for", "square root")):
         return True
     if _has_any(routing_text, ("multiply", "divide")) and re.search(r"\d", raw):
@@ -1142,27 +1163,18 @@ def _is_personal_recall(value: str, question: bool) -> bool:
 
 
 def _is_self_state_question(value: str, question: bool) -> bool:
-    if not question:
-        return False
-    plain = value.strip().rstrip("?!.,")
-    ordinary_check_in = bool(
-        re.fullmatch(
-            r"(?:so |and )?how are you(?: doing| feeling| holding up)?(?: right now| today| lately)?",
-            plain,
-        )
-    ) or bool(re.fullmatch(r"(?:so |and )?how have you been(?: lately)?", plain))
-    embedded_check_in = bool(
-        re.search(
-            r"(?:^|[,;.!?]\s*|\band\s+)how are you(?: doing| feeling| holding up)?"
-            r"(?: right now| today| lately)?(?=\s*(?:,?\s+and\b|[;.!?]|$))",
-            plain,
-        )
+    plain = _CHECK_IN_SYMBOL.sub(", ", value).strip(" ?!.,;")
+    plain = re.sub(r",\s*(?=(?:today|lately|right now|doing|feeling|holding up)\b)", " ", plain)
+    plain = re.sub(
+        r"^((?:hi|hey|hello)(?:\s+selene)?|(?:i'm )?(?:glad|happy) you're here)\s+(?=how\b|what(?:'s|s| is) up\b)",
+        r"\1, ",
+        plain,
     )
-    colloquial_check_in = bool(
-        re.fullmatch(r"(?:so |and )?what(?:'s| is|s) up(?: with you)?", plain)
-    )
-    if ordinary_check_in or embedded_check_in or colloquial_check_in:
+    plain = " ".join(plain.split())
+    if any(not _REPORTED_QUESTION.search(plain[:match.start()]) for match in _DIRECT_CHECK_IN.finditer(plain)):
         return True
+    if not question or re.search(r"\b(?:asked|said|wrote|texted)\s*[:,]?\s+how (?:are|do|did|would) you\b", plain):
+        return False
     if re.search(r"\b(?:are you )?(?:okay|alright) with\b", value):
         return False
     # A second-person pronoun plus the word ``feel`` is not enough.  "Which

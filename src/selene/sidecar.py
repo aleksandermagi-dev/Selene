@@ -15,12 +15,12 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from .artifact_builder import export_workflow
-from .chat import get_session, list_sessions, mark_save_request, send_chat_message
+from .chat import chat_gate_preview, get_session, list_sessions, mark_save_request, send_chat_message
 from .continuity import list_continuity_notes, upsert_continuity_note
 from .db import connect, init_db
 from .detached_corpus import detached_corpus_audit, detached_corpus_metadata, detached_corpus_previews
 from .kernel import kernel_state
-from .module_router import chat_gate_preview, route_request
+from .module_router import route_request
 from .mobile_chat import (
     mobile_blocked_action,
     mobile_capture_review,

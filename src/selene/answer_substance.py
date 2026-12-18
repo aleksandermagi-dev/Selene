@@ -1014,6 +1014,10 @@ def _ordinary_prompt_grounded_operation(
     if manner_contrast:
         return manner_contrast
 
+    measurement = _missing_measurement_operation(lower)
+    if measurement:
+        return measurement
+
     observation_analysis = _prompt_observation_analysis_operation(
         prompt,
         lower,
@@ -1134,6 +1138,35 @@ def _ordinary_prompt_grounded_operation(
     if foundational:
         return foundational
     return {}
+
+
+def _missing_measurement_operation(lower: str) -> dict[str, Any]:
+    missing = ""
+    if re.search(r"\b(?:fit|clear|pass)\b", lower) and re.search(r"\b(?:door(?:way)?|opening)\b", lower):
+        if re.search(r"\b(?:door(?:way)?|opening) width\b", lower) and re.search(
+            r"\b\d+(?:\.\d+)?\s*(?:mm|cm|m|inches|in\b|feet)\b", lower
+        ):
+            missing = "the clear width of the opening"
+        elif re.search(r"\b(?:measurements?|dimensions?|widths?)\b", lower):
+            missing = "the object’s widest point and the clear width of the opening"
+        if missing:
+            reply = f"We need {missing} to tell whether it will fit."
+    elif re.search(r"\b(?:weighs?|weight)\b", lower) and re.search(
+        r"\b(?:haven't|have not|hasn't|has not|never|don't know|unknown|not yet)\b[^.!?]{0,45}\b(?:weigh(?:ed|t)?|full)\b",
+        lower,
+    ):
+        match = re.search(r"\b(?:the|this|our)\s+([a-z][a-z -]{1,32}?)\s+weighs?\b", lower)
+        subject = match[1] if match else "item"
+        missing = f"the weight of the {subject.removeprefix('full ')} when full" if "full" in lower else f"the measured weight of the {subject}"
+        reply = f"We don’t know that yet. We need {missing} to make the comparison."
+    if not missing:
+        return {}
+    return _operation(
+        answer=reply,
+        answer_kind="missing_measurement",
+        missing_variable=missing,
+        units=[_unit("required_measurement", "answer", "condition", text=reply, meaning_keys=[missing])],
+    )
 
 
 def _prompt_observation_analysis_operation(
@@ -2013,6 +2046,19 @@ def _ordinary_choice_operation(
 def _conflicting_reports_operation(prompt: str, lower: str) -> dict[str, Any]:
     """Keep disagreement in supplied evidence separate from a factual conclusion."""
 
+    paired = re.search(
+        r"\bone (?:note|report|account|record) says\s+([^.!?;]+)[.!?;]\s*"
+        r"(?:another|the other)(?: (?:note|report|account|record))? says\s+([^.!?;]+)",
+        prompt,
+        flags=re.I,
+    )
+    if paired and re.search(r"\b(?:conclude|resolve|tell|know|conflict|reconcile)\b", lower):
+        return _plain_operation(
+            f"The first account says {paired[1]}. The other says {paired[2]}. "
+            "Check when and how each observation was made before choosing between the accounts.",
+            "grounded_conflicting_reports",
+            "the timing and conditions of each observation",
+        )
     if not (
         re.search(r"\b(?:two|conflicting) reports?\b", lower)
         and re.search(r"\bone says\b", lower)

@@ -229,6 +229,18 @@ def test_colloquial_and_embedded_check_ins_route_to_self_state():
         "whats up?",
         "What's up?",
         "I'm glad I did too, how are you?",
+        "Glad you're here :) how are you?",
+        "Glad you're here 😊 how are you doing",
+        "How are you? <3",
+        "How are you, Selene?",
+        "How are you ❤️ today?",
+        "Happy you're here — how've you been?",
+        "Glad you're here\nhow are you?",
+        "Glad you're here (: how are you?",
+        "Glad you're here 🫶 how are you?",
+        "Hey, how's it going?",
+        "hey selene how are you",
+        "You doing okay?",
     )
 
     for prompt in prompts:
@@ -238,6 +250,14 @@ def test_colloquial_and_embedded_check_ins_route_to_self_state():
 
     procedural = interpret_turn_meaning("How are you calculating that result?")
     assert procedural["primary_intent"] == "reasoning"
+    for prompt in (
+        'The note says "Glad you are here :) how are you?"',
+        "I asked how you were doing yesterday :) Did that sound natural?",
+        "Glad you're here :) how are you approaching the problem?",
+        "She asked, how are you?",
+        "How's it going with the greenhouse plans?",
+    ):
+        assert "self_state_question" not in interpret_turn_meaning(prompt)["dialogue_acts"]
 
 
 def test_conversation_feeling_from_selenes_side_is_a_contextual_self_state_question():

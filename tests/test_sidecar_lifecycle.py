@@ -80,6 +80,36 @@ def test_installed_sidecar_requires_per_launch_capability_from_local_processes(
     assert not thread.is_alive()
 
 
+def test_chat_gate_preview_uses_requested_provider_without_sending_a_turn(tmp_path, monkeypatch):
+    capability = "synthetic-preview-capability"
+    monkeypatch.setattr(sidecar_module, "LOCAL_API_CAPABILITY", capability)
+    server = SeleneServer(("127.0.0.1", 0), SeleneHandler, tmp_path / "selene.db")
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    client = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=5)
+    try:
+        client.request(
+            "POST",
+            "/api/evaluate",
+            body=json.dumps({"text": "perform a bounded source archive provenance audit", "provider": "ollama_local"}),
+            headers={"Content-Type": "application/json", "X-Selene-Local-Capability": capability},
+        )
+        response = client.getresponse()
+        result = json.loads(response.read())
+        assert response.status == 200
+        assert result["route"] == "allowed_source_archive_audit"
+        assert result["provider_requested"] == "ollama_local"
+        assert result["model_call_allowed"] is False
+        assert result["action_executed"] is False
+        assert server.conn.execute("SELECT COUNT(*) FROM selene_chat_messages").fetchone()[0] == 0
+    finally:
+        client.close()
+        server.shutdown()
+        thread.join(timeout=5)
+        server.server_close()
+        server.conn.close()
+
+
 def test_sidecar_shutdown_endpoint_stops_server(tmp_path):
     server = SeleneServer(("127.0.0.1", 0), SeleneHandler, tmp_path / "selene.db")
     thread = threading.Thread(target=server.serve_forever, daemon=True)

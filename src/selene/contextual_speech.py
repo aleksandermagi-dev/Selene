@@ -3,12 +3,42 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .meaning_router import split_unquoted_text
+from .proposition_normalization import extract_visible_options
 from .registry import truncate
 
 
 CONTEXTUAL_SPEECH_BOUNDARY = (
     "immediate_session_follow_up_interpretation_only_no_durable_memory_identity_profile_authority_or_action"
 )
+
+_RECENT_COMPARISON = re.compile(
+    r"^(?:(?:and|also|so|then)[, ]+)?(?:what (?:were|did) (?:we|you) (?:just )?(?:compar(?:e|ing)|weigh(?:ing)?)"
+    r"|what were (?:the |our )?(?:two )?(?:choices|options)(?: (?:i|we|you) (?:just )?(?:gave|listed|mentioned)(?: you)?)?)\b",
+    re.I,
+)
+_COMPARISON_OPTIONS = re.compile(
+    r"\b(?:compar(?:e|ing)|weigh(?:ing)?|choos(?:e|ing) between|decid(?:e|ing) between|could|either)\s+"
+    r"([^.!?;]{2,150}?)\s+(?:versus|vs\.?|or|and)\s+([^.!?;]{2,150})(?=[.!?;]|$)",
+    re.I,
+)
+
+
+def recent_comparison_requested(prompt: str) -> bool:
+    return any(_RECENT_COMPARISON.match(clause.strip()) for clause in split_unquoted_text(prompt, r"[.!?;]\s+"))
+
+
+def _latest_comparison_options(recent_user: list[str]) -> tuple[str, str] | None:
+    for utterance in reversed(recent_user):
+        visible = extract_visible_options(utterance)
+        if len(visible["values"]) == 2 and visible.get("append_subject_to_label") is False:
+            return visible["values"][0], visible["values"][1]
+        match = _COMPARISON_OPTIONS.search(utterance)
+        if match and not re.search(r"\bor\b", match[2], re.I) and (
+            not utterance.rstrip().endswith("?") or match[0].lower().startswith("compar")
+        ):
+            return re.sub(r"^(?:use|try|choose)\s+", "", match[1].strip(" ,"), flags=re.I), match[2].strip(" ,")
+    return None
 
 
 def inspect_contextual_follow_up(
@@ -97,6 +127,10 @@ def inspect_contextual_follow_up(
         kind, marker = "immediate_answer_callback", "preservation_in_previous_answer"
     elif re.match(r"^(?:one\s+)?(?:refinement|constraint|adjustment|revision)\s*:", normalized):
         kind, marker = "constraint_refinement", "explicit_session_refinement"
+    elif recent_comparison_requested(prompt):
+        kind, marker = "session_summary_request", "recent_comparison"
+    elif _latest_comparison_options(recent_user[-1:]) and re.search(r"\bthe (?:first|second) one\b", normalized):
+        kind, marker = "comparison_follow_up", "ordinal_reference"
     elif re.search(
         r"\b(?:(?:please\s+)?(?:summarize|sum up|recap)\b|"
         r"(?:give|tell|show)\s+(?:me|us)\s+(?:a\s+)?(?:short\s+|brief\s+)?(?:summary|recap)\b|"
@@ -164,6 +198,12 @@ def inspect_contextual_follow_up(
         "say that another way", "put that more simply",
     }:
         kind, marker = "rephrase_request", normalized
+    elif previous_assistant_preview and re.fullmatch(
+        r"(?:(?:can|could|would) you )?(?:say|explain|put|rephrase) (?:that|it) "
+        r"(?:more simply|in plain language|another way)(?:,? (?:while|but) keeping (?:the )?uncertainty)?",
+        normalized,
+    ):
+        kind, marker = "rephrase_request", "preserve_previous_uncertainty"
     elif normalized in {"what do you think", "what are your thoughts", "your thoughts"}:
         kind, marker = "viewpoint_follow_up", normalized
     elif (
@@ -452,6 +492,14 @@ def contextual_response_seed(
         callback_subject = _bounded_user_callback_subject(previous_user)
         return f"You're celebrating this result: {callback_subject}."
 
+    if kind == "comparison_follow_up" and marker == "ordinal_reference":
+        options = _latest_comparison_options(recent_user[-1:])
+        if options:
+            selected = options[1] if "the second one" in prompt else options[0]
+            if re.search(r"\b(?:better|worse|hold up|prefer|choose)\b", prompt):
+                return f"The option you mean is {selected}. I’d need how each option performs under that condition to judge which holds up better."
+            return f"You mean {selected}."
+
     if kind == "immediate_answer_callback" and previous:
         previous_lower = previous.lower()
         if "awaiting" in previous_lower and "review" in previous_lower and "shape my answer" in previous_lower:
@@ -488,11 +536,22 @@ def contextual_response_seed(
         )
 
     if kind == "session_summary_request":
+        if marker == "recent_comparison":
+            options = _latest_comparison_options(recent_user)
+            if options:
+                return f"We were comparing {options[0]} and {options[1]}."
+            return "Which comparison do you mean? I don’t have two clear options from our recent turns."
         social_summary = _bounded_social_session_summary(recent_user)
         if social_summary:
             return social_summary
         if landmarks:
-            return _landmark_summary(landmarks)
+            summary = _landmark_summary(landmarks)
+            if summary:
+                return summary
+        user_points = [point for point in recent_user if len(point.split()) >= 5][-3:]
+        if user_points:
+            points = " ".join(f"“{point.strip()}”" for point in user_points)
+            return f"You brought up these points: {points}"
 
     if (
         kind == "analogy_transfer_request"
@@ -1092,6 +1151,12 @@ def _landmark_summary(landmarks: list[dict[str, Any]]) -> str:
     landmarks = [
         item for item in landmarks
         if item.get("coverage_complete_at_recording") is not False
+        and not re.match(
+            r"\s*(?:one (?:assumption|limit)|what would change this|the missing piece|"
+            r"i (?:do not|don't) (?:know|have) enough|provisional until demonstrated)\b",
+            str(item.get("summary") or ""),
+            flags=re.I,
+        )
     ]
     selected: list[dict[str, Any]] = []
     for preferred in ("recommendation", "condition", "limit", "conclusion"):

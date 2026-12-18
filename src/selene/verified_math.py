@@ -792,9 +792,31 @@ def _has_terminating_decimal(denominator: int) -> bool:
     return remainder == 1
 
 
+def visible_count_expression(prompt: str) -> tuple[str, str] | None:
+    """Read an explicit initial count and a change to that same counted noun."""
+    number = r"(?:\d{1,9}|" + "|".join(_SMALL_NUMBER_WORDS) + r")"
+    match = re.search(
+        rf"\bthere (?:are|were) (?P<before>{number}) (?P<noun>[a-z][a-z-]{{1,32}})[.!;]\s*"
+        rf"(?:then\s+)?(?:we|i|you)\s+(?P<operation>add|remove)\s+(?P<change>{number})\s+"
+        r"(?P=noun)[.!;]\s*how many (?P=noun) (?:are there|remain|are left)(?: now)?\s*\?\s*$",
+        prompt, flags=re.I,
+    )
+    if not match:
+        return None
+    before = _small_number(match["before"])
+    change = _small_number(match["change"])
+    operator = "+" if match["operation"].lower() == "add" else "-"
+    if before is None or change is None or operator == "-" and change > before:
+        return None
+    return f"{before} {operator} {change}", match["noun"]
+
+
 def _extract_expression(prompt: str) -> str:
     if not prompt:
         return ""
+    counted = visible_count_expression(prompt)
+    if counted:
+        return counted[0]
     stripped = prompt.strip().rstrip("?.").strip()
     stripped = re.sub(
         r"^(?:(?:also|additionally|next|finally)\s*,?\s+)?(?:please\s+)?(?:what\s+is|calculate|compute|evaluate|verify|check\s+whether|is)\s+",

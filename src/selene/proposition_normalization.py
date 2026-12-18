@@ -82,6 +82,8 @@ def extract_visible_options(text: str) -> dict[str, Any]:
         r"(?P<right>.{1,120}?)(?:[,.;?]|$)",
         r"\b(?:compare|contrast)\s+(?P<left>.{1,120}?)\s+"
         r"(?:and|with|versus|vs\.?)\s+(?P<right>.{1,120}?)(?:[,.;?]|$)",
+        r"\bwhich\s+is\s+(?:better|preferable)(?:\s+here)?\s*[, :]\s*"
+        r"(?P<left>.{1,100}?)\s+or\s+(?P<right>.{1,100}?)(?:[,.;?]|$)",
         r"\bwhich(?:\s+would\s+you\s+(?:choose|pick|prefer))?[, :]?\s*"
         r"(?P<left>.{1,100}?)\s+or\s+(?P<right>.{1,100}?)(?:[,.;?]|$)",
         r"\b(?:options?|choices?)\s+(?:are|include)\s+(?P<left>.{1,120}?)\s+"

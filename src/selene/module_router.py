@@ -42,7 +42,7 @@ from .answer_engine import (
 )
 from .b_speech_memory import extract_b_speech_memory_candidates, list_b_speech_memory_extraction_runs
 from .braid_tracer import list_braid_tracer_runs, run_braid_tracer
-from .chat import ChatGate
+from .chat import ChatGate, chat_gate_preview
 from .chronological_corpus import (
     attach_teaching_context,
     chronological_corpus_preview,
@@ -1868,10 +1868,6 @@ def route_request(
     event = derive_authority_event(route_key, payload, response.get("result"))
     response["authority_event"] = record_authority_event(conn, event)
     return response
-
-
-def chat_gate_preview(conn: sqlite3.Connection, text: str) -> dict[str, Any]:
-    return ChatGate().evaluate(conn, text)
 
 
 def _matched_evidence(conn: sqlite3.Connection, text: str) -> list[dict[str, Any]]:

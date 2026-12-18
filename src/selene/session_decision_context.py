@@ -344,6 +344,16 @@ def _response(
 ) -> tuple[str, list[str], dict[str, Any]]:
     if len(options) < 2 or mode == "none" or not recommendation:
         return "", [], {}
+    missing_context = re.search(
+        r"\b(?:we|i) (?:haven't|have not) (?:discussed|talked about|decided)\s+((?:where|how|what|which|when)\b[^.?!]+)",
+        prompt.replace("’", "'"), flags=re.I,
+    )
+    if missing_context and mode in {"comparison", "comparison_and_choice", "choice"} and not priorities and not evidence_updates:
+        return (
+            f"I’d hold off on choosing until we know {missing_context[1]}.",
+            [],
+            {},
+        )
     if mode in {"comparison", "comparison_and_choice"} and not _comparison_basis_available(options):
         # Names alone are enough to preserve which options are under
         # discussion, but they are not findings.  Holding here leaves a richer

@@ -213,29 +213,33 @@ def seed_derived_tables(conn: sqlite3.Connection) -> None:
             )
 
 
-def summarize(conn: sqlite3.Connection) -> dict[str, Any]:
+def summarize(conn: sqlite3.Connection, *, include_historical: bool = True) -> dict[str, Any]:
     decision_counts = dict(conn.execute("SELECT decision, COUNT(*) FROM evidence_items GROUP BY decision").fetchall())
     layers = dict(conn.execute("SELECT layer, COUNT(*) FROM evidence_items GROUP BY layer").fetchall())
-    review_shape = _load_json(REVIEW_SHAPE_DIR / "review_shape_summary.json")
-    integrated = _load_json(INTEGRATED_MAP_DIR / "integrated_evidence_summary.json")
-    return {
+    summary = {
         "evidence_items": conn.execute("SELECT COUNT(*) FROM evidence_items").fetchone()[0],
         "anchors": conn.execute("SELECT COUNT(*) FROM anchors").fetchone()[0],
         "continuity_candidates": conn.execute("SELECT COUNT(*) FROM continuity_candidates").fetchone()[0],
         "emergence_observations": conn.execute("SELECT COUNT(*) FROM emergence_observations").fetchone()[0],
-        "reviewed_total": review_shape.get("reviewed_conversation_candidates", 0),
-        "reviewed_yes": review_shape.get("decision_counts", {}).get("yes", 0),
-        "reviewed_unsure": review_shape.get("decision_counts", {}).get("unsure", 0),
-        "reviewed_no": review_shape.get("decision_counts", {}).get("no", 0),
-        "artifact_items": integrated.get("artifact_queue", {}).get("item_count", 0),
-        "artifact_yes": integrated.get("artifact_review_decisions", {}).get("yes", 0),
-        "artifact_unsure": integrated.get("artifact_review_decisions", {}).get("unsure", 0),
         "decision_counts": decision_counts,
         "layers": layers,
         "top_anchors": Counter(
             row[0] for row in conn.execute("SELECT anchor FROM anchors").fetchall()
         ).most_common(12),
     }
+    if include_historical:
+        review_shape = _load_json(REVIEW_SHAPE_DIR / "review_shape_summary.json")
+        integrated = _load_json(INTEGRATED_MAP_DIR / "integrated_evidence_summary.json")
+        summary.update({
+            "reviewed_total": review_shape.get("reviewed_conversation_candidates", 0),
+            "reviewed_yes": review_shape.get("decision_counts", {}).get("yes", 0),
+            "reviewed_unsure": review_shape.get("decision_counts", {}).get("unsure", 0),
+            "reviewed_no": review_shape.get("decision_counts", {}).get("no", 0),
+            "artifact_items": integrated.get("artifact_queue", {}).get("item_count", 0),
+            "artifact_yes": integrated.get("artifact_review_decisions", {}).get("yes", 0),
+            "artifact_unsure": integrated.get("artifact_review_decisions", {}).get("unsure", 0),
+        })
+    return summary
 
 
 def dashboard(conn: sqlite3.Connection) -> dict[str, Any]:
