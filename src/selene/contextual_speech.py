@@ -4,8 +4,9 @@ import re
 from typing import Any
 
 from .meaning_router import split_unquoted_text
-from .proposition_normalization import extract_visible_options
+from .proposition_normalization import extract_visible_options, extract_visible_relations
 from .registry import truncate
+from .verified_math import verify_bounded_math
 
 
 CONTEXTUAL_SPEECH_BOUNDARY = (
@@ -41,6 +42,76 @@ def _latest_comparison_options(recent_user: list[str]) -> tuple[str, str] | None
     return None
 
 
+def _attributed_location_readback(prompt: str, recent_user: list[str]) -> str:
+    if not re.match(r"^(?:back to [^,;.!?]+[,;]\s*)?where did i (?:say|mention)\b", prompt, re.I):
+        return ""
+    query = set(re.findall(r"[a-z]{4,}", prompt.lower())) - {
+        "where", "mention", "were", "said", "back", "that", "this",
+    }
+    locations = []
+    for text in reversed(recent_user):
+        for relation in extract_visible_relations(text):
+            if relation.get("relation_type") == "location":
+                target = relation["subject"]
+                place = f"{relation['preposition']} the {relation['object']}"
+            elif relation.get("predicate") in {"holds", "contains"}:
+                target = relation["object"]
+                place = f"in the {relation['subject']}"
+            else:
+                continue
+            match = query & set(re.findall(r"[a-z]{4,}", target.lower()))
+            if match:
+                locations.append((len(match), target, place))
+    if not locations:
+        return ""
+    rank, target, place = max(locations, key=lambda item: item[0])
+    if any(score == rank and other != place for score, _, other in locations):
+        return "You mentioned more than one location for that. Which mention do you want to go back to?"
+    return f"You gave this location for {target}: {place}."
+
+
+def _corrected_count_readback(prompt: str, recent_user: list[str]) -> str:
+    ask = re.fullmatch(
+        r"if (?:we|i|you)\s+(add|remove)\s+([a-z]+|\d{1,9})\s+more,?\s+how many "
+        r"(?:are there|would there be|would remain|would be left)(?: (?:now|then))?\??",
+        prompt, re.I,
+    )
+    if not ask or not recent_user:
+        return ""
+    anchor = re.fullmatch(
+        r"(?:correction\s*:\s*|actually,\s+)(?:the |our )?[a-z][a-z -]{1,40}?\s+(?:has|holds|contains)\s+"
+        r"([a-z]+|\d{1,9})\s+([a-z][a-z-]{1,32})[.!]?",
+        recent_user[-1].strip(), re.I,
+    )
+    if not anchor:
+        return ""
+    count, noun = anchor.groups()
+    operation, delta = ask.groups()
+    grounded_prompt = f"There are {count} {noun}. We {operation} {delta} {noun}. How many {noun} are there now?"
+    result = verify_bounded_math({"prompt": grounded_prompt})
+    if result.get("verified") is True:
+        return f"Starting with the corrected count of {count} {noun}, there would be {result['result_value']} {noun}."
+    return ""
+
+
+def _restated_rule(prompt: str, recent_user: list[str]) -> str:
+    change = re.fullmatch(
+        r"actually,\s+([a-z-]+)\s+([a-z-]+),\s+same rule[.!;]\s*"
+        r"(?:can|could|would) you (?:say|restate|repeat) (?:the )?(?:revised|updated) (?:plan|rule)\??",
+        prompt, re.I,
+    )
+    if not change or not recent_user:
+        return ""
+    descriptor, noun = change.groups()
+    rule = re.fullmatch(
+        rf"(use|choose|put)\s+([a-z-]+)\s+{re.escape(noun)}\s+((?:for|when|if|on|in)\s+[^.!?]+)\.",
+        recent_user[-1].strip(), re.I,
+    )
+    if not rule:
+        return ""
+    return f"{rule[1].capitalize()} {descriptor} {noun} {rule[3]}."
+
+
 def inspect_contextual_follow_up(
     prompt: str,
     conversation_context: dict[str, Any] | None = None,
@@ -60,6 +131,8 @@ def inspect_contextual_follow_up(
         if str(item).strip()
     ]
     previous_user_preview = recent_user[-1] if recent_user else ""
+    current_speaker_texts = context.get("recent_current_speaker_texts")
+    attributed_user = recent_user if current_speaker_texts is None else current_speaker_texts
     previous_assistant_preview = (
         str(previous.get("preview") or "").strip()
         if str(previous.get("role") or "") == "selene"
@@ -74,6 +147,11 @@ def inspect_contextual_follow_up(
 
     kind = "none"
     marker = ""
+    readback = (
+        _attributed_location_readback(lower, attributed_user)
+        or _corrected_count_readback(lower, attributed_user)
+        or _restated_rule(lower, attributed_user)
+    )
     if re.fullmatch(r"(?:are )?you sure(?: about (?:that|it|your answer))?", normalized):
         kind, marker = "confidence_check", "sure"
     elif re.fullmatch(r"how sure are you(?: about (?:that|it|your answer))?", normalized):
@@ -129,6 +207,8 @@ def inspect_contextual_follow_up(
         kind, marker = "constraint_refinement", "explicit_session_refinement"
     elif recent_comparison_requested(prompt):
         kind, marker = "session_summary_request", "recent_comparison"
+    elif readback:
+        kind, marker = "immediate_user_callback", "attributed_fact_follow_up"
     elif _latest_comparison_options(recent_user[-1:]) and re.search(r"\bthe (?:first|second) one\b", normalized):
         kind, marker = "comparison_follow_up", "ordinal_reference"
     elif re.search(
@@ -255,6 +335,7 @@ def inspect_contextual_follow_up(
         "previous_confidence": previous.get("confidence_vector") if isinstance(previous.get("confidence_vector"), dict) else {},
         "prompt": truncate(str(prompt or ""), 600),
         "resolved_prompt": truncate(resolved_prompt, 1200),
+        "attributed_readback": readback if marker == "attributed_fact_follow_up" else "",
         "clarification_source_prompt": (
             truncate(previous_user_preview, 600)
             if kind == "clarification_fulfillment"
@@ -487,6 +568,9 @@ def contextual_response_seed(
         else:
             choices = labels[0] if labels else "one of the earlier points"
         return f"Which earlier part do you mean—{choices}?"
+
+    if kind == "immediate_user_callback" and marker == "attributed_fact_follow_up":
+        return str(contextual.get("attributed_readback") or "")
 
     if kind == "immediate_user_callback" and previous_user:
         callback_subject = _bounded_user_callback_subject(previous_user)

@@ -500,6 +500,35 @@ def test_chat_calculates_a_count_change_from_explicit_matching_quantities(tmp_pa
     assert "11 rivets" in reply["candidate_text"].lower()
 
 
+@pytest.mark.parametrize(("turns", "expected"), [
+    (
+        ("The lower cabinet holds spare hinges.", "Separate question: what is 3 + 4?",
+         "Back to the hinges, where did I say the spares were?"),
+        "lower cabinet",
+    ),
+    (
+        ("The packet has four clips.", "Correction: the packet has seven clips.",
+         "If we add two more, how many are there?"),
+        "9 clips",
+    ),
+    (
+        ("Use blue tags for crates near the entrance.",
+         "Actually, red tags, same rule. Could you restate the revised plan?"),
+        "red tags for crates near the entrance",
+    ),
+])
+def test_chat_carries_user_facts_and_corrections_through_a_follow_up(tmp_path, turns, expected):
+    conn = _conn(tmp_path)
+    _seed_activation_ready_state(conn)
+    route_request(conn, "activation.approve", {"approval_phrase": ACTIVATION_APPROVAL_PHRASE})
+    session_id = None
+    for turn in turns:
+        result = route_request(conn, "selene_chat.send", {"text": turn, "session_id": session_id})["result"]
+        session_id = result["session_id"]
+    assert expected in result["candidate_text"].lower()
+    assert result["contextual_follow_up"]["marker"] == "attributed_fact_follow_up"
+
+
 def test_active_chat_applies_scope_revision_without_erasing_session_context_or_writing_memory(tmp_path):
     conn = _conn(tmp_path)
     _seed_activation_ready_state(conn)

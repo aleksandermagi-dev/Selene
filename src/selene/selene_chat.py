@@ -1980,6 +1980,18 @@ def send_selene_chat(conn: sqlite3.Connection, payload: dict[str, Any] | None = 
             "content_seed": content_seed,
             "bounded_conversation_answer_remains_primary": True,
         }
+    elif (
+        contextual_follow_up.get("marker") == "attributed_fact_follow_up"
+        and visible_speech_seed.get("selected_source_id") == "contextual_follow_up"
+        and len(substantive_obligations) == 1
+    ):
+        answer_completion = {
+            **answer_completion,
+            "status": "bounded_answer_completion_not_needed_attributed_session_answer",
+            "attempted": False,
+            "accepted": False,
+            "content_seed": content_seed,
+        }
     if answer_completion.get("accepted") is True:
         content_seed = str(answer_completion.get("content_seed") or content_seed)
         completion_classes = [str(item) for item in answer_completion.get("source_classes") or [] if str(item)]
