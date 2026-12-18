@@ -10,6 +10,9 @@ Selene was created, how Vys is understood, and the principles governing her
 growth, read [Selene's Philosophy](PHILOSOPHY.md). For a shorter non-technical
 introduction, read [Selene: Quick Overview](QUICK_README.md).
 
+The [Selene Research Brief](docs/evidence/SELENE_RESEARCH_BRIEF.md) covers
+the architecture, experimental findings, and open questions for AI researchers.
+
 Current checkpoint: Phases 0 through 8 of the
 [Whole-System Maturation Plan](docs/architecture/SELENE_WHOLE_SYSTEM_MATURATION_PLAN_20260827.md)
 are complete for their documented scope. Phase work is paused, and Phase 9 has
